@@ -1,0 +1,264 @@
+import type { AuthContext } from "../../database/client";
+import { fetchWithResilience } from "../../model-gateway/routing/resilience";
+import { getValidGoogleAccessToken } from "./oauth";
+
+const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
+const GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
+const GMAIL_COMPOSE_SCOPE = "https://www.googleapis.com/auth/gmail.compose";
+
+export interface GmailThreadSummary {
+  threadId: string;
+  subject: string;
+  from: string;
+  to: string;
+  date: string;
+  snippet: string;
+  messageCount: number;
+  awaitingUserReply: boolean;
+}
+
+function getHeader(
+  headers: Array<{ name?: string; value?: string }> | undefined,
+  name: string,
+): string {
+  return (
+    headers?.find((h) => h.name?.toLowerCase() === name.toLowerCase())?.value ??
+    ""
+  );
+}
+
+function decodeBase64Url(data?: string): string {
+  if (!data) return "";
+  try {
+    return Buffer.from(data.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+  } catch {
+    return "";
+  }
+}
+
+export async function searchGmailThreads(
+  ctx: AuthContext,
+  query: string,
+  maxResults = 10,
+): Promise<{
+  accountConnected: boolean;
+  query: string;
+  threads: GmailThreadSummary[];
+}> {
+  const { accessToken } = await getValidGoogleAccessToken(ctx, GMAIL_READ_SCOPE);
+
+  const listUrl = `${GMAIL_API}/threads?q=${encodeURIComponent(query)}&maxResults=${Math.min(maxResults, 20)}`;
+  const listRes = await fetchWithResilience(
+    listUrl,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+    "gmail_search",
+    { maxRetries: 1, timeoutMs: 12000 },
+  );
+
+  const listData = (await listRes.json()) as {
+    threads?: Array<{ id: string; snippet?: string }>;
+  };
+
+  const threads: GmailThreadSummary[] = [];
+  for (const t of listData.threads ?? []) {
+    const threadRes = await fetchWithResilience(
+      `${GMAIL_API}/threads/${encodeURIComponent(t.id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Date`,
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+      "gmail_thread_meta",
+      { maxRetries: 1, timeoutMs: 10000 },
+    );
+    const threadData = (await threadRes.json()) as {
+      id: string;
+      messages?: Array<{
+        snippet?: string;
+        payload?: { headers?: Array<{ name?: string; value?: string }> };
+      }>;
+    };
+
+    const msgs = threadData.messages ?? [];
+    const lastMsg = msgs[msgs.length - 1];
+    const headers = lastMsg?.payload?.headers;
+    const from = getHeader(headers, "From");
+    const awaitingUserReply =
+      Boolean(from) && !from.toLowerCase().includes(ctx.email.toLowerCase());
+
+    threads.push({
+      threadId: threadData.id,
+      subject: getHeader(headers, "Subject") || "(No subject)",
+      from,
+      to: getHeader(headers, "To"),
+      date: getHeader(headers, "Date"),
+      snippet: lastMsg?.snippet ?? t.snippet ?? "",
+      messageCount: msgs.length,
+      awaitingUserReply,
+    });
+  }
+
+  return {
+    accountConnected: true,
+    query,
+    threads,
+  };
+}
+
+interface GmailMimePart {
+  mimeType?: string;
+  body?: { data?: string };
+  parts?: GmailMimePart[];
+}
+
+function extractBodyFromPayload(payload?: GmailMimePart): string {
+  if (!payload) return "";
+
+  const walk = (part: GmailMimePart, preferredMime: string): string => {
+    if (part.mimeType === preferredMime && part.body?.data) {
+      return decodeBase64Url(part.body.data);
+    }
+    for (const child of part.parts ?? []) {
+      const found = walk(child, preferredMime);
+      if (found) return found;
+    }
+    return "";
+  };
+
+  const plain = walk(payload, "text/plain");
+  if (plain.trim()) return plain;
+
+  const html = walk(payload, "text/html");
+  if (html.trim()) {
+    return html
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  return decodeBase64Url(payload.body?.data);
+}
+
+export async function readGmailThread(ctx: AuthContext, threadId: string) {
+  const { accessToken } = await getValidGoogleAccessToken(ctx, GMAIL_READ_SCOPE);
+  const res = await fetchWithResilience(
+    `${GMAIL_API}/threads/${encodeURIComponent(threadId)}?format=full`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+    "gmail_read_thread",
+    { maxRetries: 1, timeoutMs: 12000 },
+  );
+
+  const data = (await res.json()) as {
+    id: string;
+    messages?: Array<{
+      id: string;
+      internalDate?: string;
+      payload?: GmailMimePart & {
+        headers?: Array<{ name?: string; value?: string }>;
+      };
+    }>;
+  };
+
+  return {
+    threadId: data.id,
+    messages: (data.messages ?? []).map((m) => {
+      const headers = m.payload?.headers;
+      const rawBody = extractBodyFromPayload(m.payload);
+
+      return {
+        messageId: m.id,
+        from: getHeader(headers, "From"),
+        to: getHeader(headers, "To"),
+        subject: getHeader(headers, "Subject"),
+        date: getHeader(headers, "Date"),
+        bodyText: rawBody.slice(0, 6000),
+      };
+    }),
+  };
+}
+
+function buildRawMimeEmail(params: {
+  to: string;
+  subject: string;
+  body: string;
+  inReplyTo?: string;
+}): string {
+  const lines = [
+    `To: ${params.to}`,
+    `Subject: ${params.subject}`,
+    "Content-Type: text/plain; charset=utf-8",
+    ...(params.inReplyTo ? [`In-Reply-To: ${params.inReplyTo}`] : []),
+    "",
+    params.body,
+  ];
+  return Buffer.from(lines.join("\r\n"), "utf8")
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+export async function createGmailDraft(
+  ctx: AuthContext,
+  params: { to: string; subject: string; body: string; threadId?: string },
+) {
+  const { accessToken } = await getValidGoogleAccessToken(ctx, GMAIL_COMPOSE_SCOPE);
+  const raw = buildRawMimeEmail(params);
+
+  const res = await fetchWithResilience(
+    `${GMAIL_API}/drafts`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        message: {
+          raw,
+          ...(params.threadId ? { threadId: params.threadId } : {}),
+        },
+      }),
+    },
+    "gmail_draft",
+    { maxRetries: 0, timeoutMs: 12000 },
+  );
+
+  const data = (await res.json()) as { id: string; message?: { id: string; threadId?: string } };
+  return {
+    draftId: data.id,
+    messageId: data.message?.id,
+    threadId: data.message?.threadId ?? params.threadId,
+    status: "DRAFT_CREATED_NOT_SENT",
+  };
+}
+
+export async function sendConfirmedGmailMessage(
+  ctx: AuthContext,
+  params: { to: string; subject: string; body: string; threadId?: string },
+) {
+  const { accessToken } = await getValidGoogleAccessToken(ctx, GMAIL_COMPOSE_SCOPE);
+  const raw = buildRawMimeEmail(params);
+
+  const res = await fetchWithResilience(
+    `${GMAIL_API}/messages/send`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        raw,
+        ...(params.threadId ? { threadId: params.threadId } : {}),
+      }),
+    },
+    "gmail_send",
+    { idempotent: false, maxRetries: 0, timeoutMs: 12000 },
+  );
+
+  const data = (await res.json()) as { id: string; threadId?: string };
+  return {
+    sent: true,
+    messageId: data.id,
+    threadId: data.threadId,
+  };
+}

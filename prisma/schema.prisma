@@ -1,0 +1,504 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String
+  role         String   @default("member") // member | admin
+  language     String   @default("en") // en | hinglish
+  memoryEnabled Boolean @default(true)
+  retentionDays Int     @default(90)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  memberships          Membership[]
+  sessions             Session[]
+  conversations        Conversation[]
+  messages             Message[]
+  projects             Project[]
+  files                FileRecord[]
+  memories             Memory[]
+  modelProviders       ModelProvider[]
+  encryptedSecrets     EncryptedSecret[]
+  modelUsages          ModelUsage[]
+  integrations         Integration[]
+  oauthCredentials     OAuthCredential[]
+  toolPermissions      ToolPermission[]
+  toolExecutions       ToolExecution[]
+  approvals            Approval[]
+  auditLogs            AuditLog[]
+  evaluations          Evaluation[]
+  followupSuggestions  FollowupSuggestion[]
+  feedbacks            Feedback[]
+  jobs                 Job[]
+}
+
+model Tenant {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  plan      String   @default("free") // free | pro | enterprise
+  dataResidency String @default("standard")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  memberships          Membership[]
+  sessions             Session[]
+  projects             Project[]
+  conversations        Conversation[]
+  files                FileRecord[]
+  memories             Memory[]
+  modelProviders       ModelProvider[]
+  encryptedSecrets     EncryptedSecret[]
+  modelUsages          ModelUsage[]
+  integrations         Integration[]
+  oauthCredentials     OAuthCredential[]
+  toolPermissions      ToolPermission[]
+  toolExecutions       ToolExecution[]
+  approvals            Approval[]
+  auditLogs            AuditLog[]
+  evaluations          Evaluation[]
+  followupSuggestions  FollowupSuggestion[]
+  feedbacks            Feedback[]
+  jobs                 Job[]
+}
+
+model Membership {
+  id        String   @id @default(cuid())
+  userId    String
+  tenantId  String
+  role      String   @default("owner") // owner | admin | member | viewer
+  createdAt DateTime @default(now())
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, tenantId])
+  @@index([tenantId])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  tenantId  String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Project {
+  id          String   @id @default(cuid())
+  tenantId    String
+  userId      String
+  name        String
+  description String?
+  industry    String?
+  location    String?
+  currency    String   @default("USD")
+  instructions String?
+  archived    Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenant        Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversations Conversation[]
+  files         FileRecord[]
+  memories      Memory[]
+
+  @@index([tenantId, userId])
+}
+
+model Conversation {
+  id          String   @id @default(cuid())
+  tenantId    String
+  userId      String
+  projectId   String?
+  title       String
+  summary     String?
+  activeAgent String   @default("general")
+  preferredProvider String?
+  preferredModel    String?
+  taskStateJson     String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project      Project?     @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  messages     Message[]
+  evaluations  Evaluation[]
+  followups    FollowupSuggestion[]
+  approvals    Approval[]
+
+  @@index([tenantId, userId, updatedAt])
+}
+
+model Message {
+  id             String   @id @default(cuid())
+  conversationId String
+  tenantId       String
+  userId         String
+  role           String // user | assistant | tool | system
+  content        String
+  agentId        String?
+  providerId     String?
+  modelId        String?
+  citationsJson  String?
+  metadataJson   String?
+  createdAt      DateTime @default(now())
+
+  conversation Conversation         @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  evaluations  Evaluation[]
+  followups    FollowupSuggestion[]
+  feedbacks    Feedback[]
+
+  @@index([conversationId, createdAt])
+  @@index([tenantId, userId])
+}
+
+model FileRecord {
+  id           String   @id @default(cuid())
+  tenantId     String
+  userId       String
+  projectId    String?
+  originalName String
+  mimeType     String
+  sizeBytes    Int
+  storagePath  String
+  checksumSha256 String
+  extractedText String?
+  extractionStatus String @default("pending") // pending | ready | failed | unsupported
+  extractionNote   String?
+  createdAt    DateTime @default(now())
+
+  tenant Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project Project?   @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  chunks FileChunk[]
+
+  @@index([tenantId, userId])
+}
+
+model FileChunk {
+  id         String @id @default(cuid())
+  fileId     String
+  tenantId   String
+  userId     String
+  chunkIndex Int
+  content    String
+  tokenCount Int
+  embeddingJson String?
+
+  file FileRecord @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@index([fileId, chunkIndex])
+  @@index([tenantId, userId])
+}
+
+model Memory {
+  id         String   @id @default(cuid())
+  tenantId   String
+  userId     String
+  projectId  String?
+  memoryType String // preference | project | task_state | fact
+  key        String
+  value      String
+  source     String   @default("user_explicit") // user_explicit | conversation_inferred | document
+  confidence Float    @default(1.0)
+  confirmed  Boolean  @default(true)
+  enabled    Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  tenant  Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, userId, enabled])
+}
+
+model ModelProvider {
+  id           String   @id @default(cuid())
+  tenantId     String
+  userId       String
+  providerId   String // openai | gemini | anthropic | custom_openai | groq | mistral | deepseek | mock
+  displayName  String
+  baseUrl      String?
+  defaultModel String
+  taskRoutingJson String?
+  parametersJson  String?
+  capabilitiesJson String?
+  enabled      Boolean  @default(true)
+  allowFailover Boolean @default(true)
+  lastHealthStatus String?
+  lastHealthMessage String?
+  lastCheckedAt DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  tenant  Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user    User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  secrets EncryptedSecret[]
+
+  @@unique([tenantId, userId, providerId])
+}
+
+model EncryptedSecret {
+  id              String   @id @default(cuid())
+  tenantId        String
+  userId          String
+  modelProviderId String?
+  secretName      String
+  keyHint         String   // Masked hint e.g. sk-***1234
+  ciphertext      String
+  iv              String
+  authTag         String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  tenant        Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  modelProvider ModelProvider? @relation(fields: [modelProviderId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, userId])
+}
+
+model ModelUsage {
+  id           String   @id @default(cuid())
+  tenantId     String
+  userId       String
+  requestId    String
+  providerId   String
+  modelId      String
+  taskType     String
+  inputTokens  Int      @default(0)
+  outputTokens Int      @default(0)
+  latencyMs    Int      @default(0)
+  estimatedCostUsd Float @default(0)
+  status       String // success | error | failover
+  errorCode    String?
+  createdAt    DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, userId, createdAt])
+}
+
+model Integration {
+  id           String   @id @default(cuid())
+  tenantId     String
+  userId       String
+  provider     String // google | web_search | maps | weather
+  accountEmail String?
+  scopes       String   @default("")
+  status       String   @default("disconnected") // connected | disconnected | expired | error
+  lastSyncedAt DateTime?
+  metadataJson String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  tenant           Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  oauthCredentials OAuthCredential[]
+
+  @@unique([tenantId, userId, provider])
+}
+
+model OAuthCredential {
+  id              String   @id @default(cuid())
+  tenantId        String
+  userId          String
+  integrationId   String
+  accessCiphertext String
+  accessIv        String
+  accessTag       String
+  refreshCiphertext String?
+  refreshIv       String?
+  refreshTag      String?
+  expiresAt       DateTime?
+  scopes          String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  integration Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, userId])
+}
+
+model ToolPermission {
+  id        String   @id @default(cuid())
+  tenantId  String
+  userId    String
+  toolName  String
+  policy    String   @default("ask") // allow | ask | deny
+  updatedAt DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, userId, toolName])
+}
+
+model ToolExecution {
+  id          String   @id @default(cuid())
+  tenantId    String
+  userId      String
+  requestId   String
+  toolName    String
+  risk        String
+  status      String // allowed | denied | pending_approval | succeeded | failed
+  inputJson   String
+  outputJson  String?
+  errorCode   String?
+  durationMs  Int      @default(0)
+  createdAt   DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, userId, createdAt])
+}
+
+model Approval {
+  id             String   @id @default(cuid())
+  tenantId       String
+  userId         String
+  conversationId String?
+  toolName       String
+  risk           String // write | destructive
+  status         String   @default("pending") // pending | approved | rejected | executed | failed
+  previewTitle   String
+  previewSummary String
+  payloadJson    String
+  idempotencyKey String   @unique
+  resultJson     String?
+  decidedAt      DateTime?
+  createdAt      DateTime @default(now())
+
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, userId, status])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  tenantId   String
+  userId     String
+  requestId  String
+  action     String
+  resource   String
+  outcome    String // success | blocked | failure
+  detailJson String?
+  createdAt  DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, userId, createdAt])
+}
+
+model Evaluation {
+  id             String   @id @default(cuid())
+  tenantId       String
+  userId         String
+  conversationId String
+  messageId      String
+  totalScore     Int
+  gate           String // excellent | good | review | regenerate | block
+  dimensionsJson String
+  deterministicJson String
+  regenerated    Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  message      Message      @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, userId, createdAt])
+}
+
+model FollowupSuggestion {
+  id             String   @id @default(cuid())
+  tenantId       String
+  userId         String
+  conversationId String
+  messageId      String
+  label          String
+  query          String
+  category       String
+  reason         String
+  relevanceScore Int
+  clicked        Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  message      Message      @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+}
+
+model Feedback {
+  id        String   @id @default(cuid())
+  tenantId  String
+  userId    String
+  messageId String
+  rating    Int // 1 (thumbs up) | -1 (thumbs down)
+  comment   String?
+  createdAt DateTime @default(now())
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, userId])
+}
+
+model Job {
+  id         String   @id @default(cuid())
+  tenantId   String
+  userId     String
+  type       String
+  status     String   @default("queued") // queued | running | completed | failed | cancelled
+  inputJson  String
+  outputJson String?
+  error      String?
+  progress   Int      @default(0)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, userId, status])
+}
+
+model WaitlistEntry {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  interest  String   @default("Early access")
+  createdAt DateTime @default(now())
+}

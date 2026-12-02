@@ -1,0 +1,554 @@
+@import "tailwindcss";
+
+:root {
+  font-family: var(--font-manrope), "Manrope", Arial, sans-serif;
+  color: #eef4ec;
+  background: #080c09;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  --ink: #eef4ec;
+  --muted: #a8b5a9;
+  --acid: #c6f879;
+  --line: rgba(225, 244, 221, 0.13);
+  --dark: #080c09;
+  --surface: #101711;
+  --surface-elevated: #141c16;
+  --light: #edf1eb;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 84px; }
+body { margin: 0; min-width: 320px; overflow-x: hidden; background: #080c09; color: #eef4ec; }
+::selection { color: #091009; background: #c6f879; }
+:focus-visible { outline: 2px solid var(--acid); outline-offset: 3px; }
+
+/* Zero-lag touch & pointer responsiveness */
+button, a, [role="button"], select, summary {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+button:not(:disabled), a[href] {
+  cursor: pointer;
+}
+
+.font-mono-label {
+  font-family: var(--font-dm-mono), "DM Mono", monospace;
+}
+
+.matrix-grid-bg {
+  background-image: radial-gradient(circle at 50% -10%, rgba(198, 248, 121, 0.08), transparent 45%);
+}
+
+.container-mx { width: min(1280px, calc(100% - 96px)); margin-inline: auto; }
+@media (max-width: 700px) {
+  .container-mx { width: calc(100% - 40px); }
+}
+
+/* ============================================================================
+   Fixed-Color Signature Matrix Logo & Architectural Hover Effect
+   ============================================================================ */
+.matrix-brand-badge {
+  background: radial-gradient(circle at 30% 25%, #192b1c 0%, #0d170f 68%, #09100a 100%) !important;
+  border: 1px solid rgba(198, 248, 121, 0.28) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 2px 10px rgba(0, 0, 0, 0.35),
+    0 0 14px rgba(198, 248, 121, 0.14);
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms ease,
+    box-shadow 240ms ease;
+}
+
+.matrix-brand-badge::after {
+  content: "";
+  position: absolute;
+  inset: -40%;
+  background: linear-gradient(
+    115deg,
+    transparent 35%,
+    rgba(198, 248, 121, 0.22) 50%,
+    transparent 65%
+  );
+  transform: translateX(-120%) rotate(8deg);
+  transition: transform 480ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.matrix-brand-svg {
+  filter: drop-shadow(0 0 7px rgba(198, 248, 121, 0.32));
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), filter 220ms ease;
+}
+
+.matrix-brand-link:hover .matrix-brand-badge {
+  transform: translateY(-1px) scale(1.03);
+  border-color: rgba(198, 248, 121, 0.62) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 6px 16px rgba(0, 0, 0, 0.38),
+    0 0 20px rgba(198, 248, 121, 0.24);
+}
+
+.matrix-brand-link:hover .matrix-brand-badge::after {
+  transform: translateX(120%) rotate(8deg);
+}
+
+.matrix-brand-link:hover .matrix-brand-svg {
+  transform: scale(1.05);
+  filter: drop-shadow(0 0 10px rgba(198, 248, 121, 0.55));
+}
+
+.matrix-brand-link:active .matrix-brand-badge {
+  transform: scale(0.97);
+}
+
+.matrix-brand-wordmark {
+  color: #f1f5ee;
+  transition: color 200ms ease;
+}
+
+.matrix-brand-dot {
+  color: #c6f879 !important;
+  transition: color 200ms ease, text-shadow 200ms ease;
+}
+
+.matrix-brand-link:hover .matrix-brand-dot {
+  text-shadow: 0 0 10px rgba(198, 248, 121, 0.5);
+}
+
+.matrix-os-badge {
+  background-color: #132016 !important;
+  border-color: rgba(198, 248, 121, 0.24) !important;
+  color: #c6f879 !important;
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+/* ============================================================================
+   Restrained System Motion & Smooth Workspace Transitions
+   ============================================================================ */
+.hero-breathe {
+  animation: hero-breathe 17s ease-in-out infinite alternate;
+}
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #64a667;
+  box-shadow: 0 0 0 4px rgba(100, 166, 103, 0.15);
+  animation: live-pulse 2.7s ease-in-out infinite;
+}
+
+.instant-fade {
+  animation: instant-fade 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.matrix-page-enter {
+  animation: matrix-page-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.matrix-popover-enter {
+  transform-origin: top right;
+  animation: matrix-popover-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.matrix-backdrop-enter {
+  animation: matrix-backdrop-enter 160ms ease-out both;
+}
+
+.matrix-modal-enter {
+  animation: matrix-modal-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Smooth theme & interactive surface transitions across workspace */
+.matrix-workspace-root,
+.matrix-workspace-root aside,
+.matrix-workspace-root header,
+.matrix-workspace-root main,
+.matrix-workspace-root input,
+.matrix-workspace-root select,
+.matrix-workspace-root textarea {
+  transition:
+    background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 180ms ease,
+    box-shadow 220ms ease;
+}
+
+.matrix-workspace-root aside {
+  transition:
+    width 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.matrix-workspace-root button,
+.matrix-workspace-root a {
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    box-shadow 180ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.matrix-workspace-root main .rounded-xl,
+.matrix-workspace-root main .rounded-2xl {
+  transition:
+    background-color 200ms ease,
+    border-color 200ms ease,
+    box-shadow 200ms ease,
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Focus outline only on standalone bordered controls (never double-box transparent search inputs inside a rounded wrapper) */
+.matrix-workspace-root input:not(.bg-transparent):focus,
+.matrix-workspace-root select:focus,
+.matrix-workspace-root textarea:focus {
+  outline: none;
+  border-color: rgba(198, 248, 121, 0.65);
+  box-shadow: 0 0 0 3px rgba(198, 248, 121, 0.12);
+}
+
+.matrix-workspace-root input.bg-transparent:focus,
+.matrix-workspace-root input.bg-transparent:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+@keyframes instant-fade {
+  from { opacity: 0.35; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes matrix-page-enter {
+  from { opacity: 0.35; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes matrix-popover-enter {
+  from { opacity: 0; transform: translateY(-4px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes matrix-backdrop-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes matrix-modal-enter {
+  from { opacity: 0; transform: translateY(-6px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes hero-breathe {
+  from { transform: scale(1); }
+  to { transform: scale(1.055) translate(-0.6%, 0.3%); }
+}
+@keyframes live-pulse {
+  50% { box-shadow: 0 0 0 7px rgba(100, 166, 103, 0.03); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .matrix-workspace-root *,
+  .matrix-brand-badge,
+  .matrix-brand-badge::after,
+  .matrix-brand-svg,
+  .matrix-page-enter,
+  .matrix-popover-enter,
+  .matrix-modal-enter,
+  .matrix-backdrop-enter,
+  .instant-fade {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+/* ============================================================================
+   MATRIX Subtle Scrollbars inside Workspace Panels
+   ============================================================================ */
+.matrix-workspace-root ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.matrix-workspace-root ::-webkit-scrollbar-track {
+  background: transparent;
+}
+.matrix-workspace-root ::-webkit-scrollbar-thumb {
+  background: rgba(142, 165, 146, 0.28);
+  border-radius: 9999px;
+}
+.matrix-workspace-root ::-webkit-scrollbar-thumb:hover {
+  background: rgba(198, 248, 121, 0.45);
+}
+.matrix-workspace-root * {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(142, 165, 146, 0.3) transparent;
+}
+
+/* ============================================================================
+   MATRIX Editorial Light Theme (WCAG High-Contrast Sage & Ink Palette)
+   Activated via <html data-theme="light"> across workspace routes
+   ============================================================================ */
+html[data-theme="light"] body,
+html[data-theme="light"] .matrix-workspace-root {
+  background-color: #edf1eb;
+  color: #111a13;
+}
+
+/* Fixed Logo contrast in Light mode: dark badge stays obsidian + lime; wordmark uses deep ink */
+html[data-theme="light"] .matrix-workspace-root .matrix-brand-wordmark {
+  color: #111a13 !important;
+}
+html[data-theme="light"] .matrix-workspace-root .matrix-brand-dot {
+  color: #499728 !important;
+}
+
+/* Primary backgrounds & main canvas */
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#080c09\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#0b110d\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#0b100d\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#0b100d\]\/95,
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#0c130e\] {
+  background-color: #edf1eb !important;
+}
+
+/* Sidebar, elevated cards & modals */
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#0e150f\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#0e1510\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#0d130f\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#0d140f\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#101711\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#101712\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#101812\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#111913\] {
+  background-color: #f8faf6 !important;
+}
+
+/* Inputs, code blocks, inner panels */
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#090e0a\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#0a0f0b\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#0a100c\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#0c120d\] {
+  background-color: #e6ede4 !important;
+}
+
+/* Secondary buttons, prompt pills, subtle filled rows (exhaustive across workspace) */
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#121a14\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#121b14\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#121d14\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#131d15\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#141d16\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#141e16\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#141f16\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#152117\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#162018\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#162118\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#172319\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#182319\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#1a241b\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#1a261c\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#1a281d\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#1b271d\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#1c1f1c\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#1d2b1f\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#1e3121\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#233425\] {
+  background-color: #e4ede2 !important;
+}
+
+/* Active pills & user chat message bubbles */
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#213123\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#243627\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#253527\] {
+  background-color: #d4e5d1 !important;
+}
+
+/* Hover backgrounds — fixes black hover states in Sidebar, History, Popovers & Ctrl+K */
+html[data-theme="light"] .matrix-workspace-root [class*="hover:bg-[#0"]:hover,
+html[data-theme="light"] .matrix-workspace-root [class*="hover:bg-[#1"]:hover,
+html[data-theme="light"] .matrix-workspace-root [class*="hover:bg-[#2"]:hover {
+  background-color: #dde8db !important;
+  color: #111a13 !important;
+}
+
+html[data-theme="light"] .matrix-workspace-root .hover\:bg-\[\#dcffa6\]:hover {
+  background-color: #b7eb68 !important;
+}
+
+html[data-theme="light"] .matrix-workspace-root [class*="hover:text-white"]:hover,
+html[data-theme="light"] .matrix-workspace-root [class*="hover:text-[#dce7da]"]:hover,
+html[data-theme="light"] .matrix-workspace-root [class*="hover:text-[#b4c8b6]"]:hover,
+html[data-theme="light"] .matrix-workspace-root [class*="hover:text-[#a6bca8]"]:hover {
+  color: #111a13 !important;
+}
+
+html[data-theme="light"] .matrix-workspace-root [class*="hover:text-[#c6f879]"]:hover {
+  color: #1e5629 !important;
+}
+
+/* Modal backdrop overlay stays subtle translucent */
+html[data-theme="light"] .matrix-workspace-root .bg-black\/70 {
+  background-color: rgba(17, 26, 19, 0.36) !important;
+}
+
+/* Borders */
+html[data-theme="light"] .matrix-workspace-root [class*="border-[#1"],
+html[data-theme="light"] .matrix-workspace-root [class*="border-[#2"],
+html[data-theme="light"] .matrix-workspace-root [class*="border-[#3"],
+html[data-theme="light"] .matrix-workspace-root [class*="divide-[#2"],
+html[data-theme="light"] .matrix-workspace-root [class*="divide-[#1"] {
+  border-color: #c8d6c7 !important;
+}
+
+html[data-theme="light"] .matrix-workspace-root .border-\[\#c6f879\],
+html[data-theme="light"] .matrix-workspace-root .border-\[\#c6f879\]\/60,
+html[data-theme="light"] .matrix-workspace-root [class*="hover:border-[#c6f879]"]:hover,
+html[data-theme="light"] .matrix-workspace-root .focus-within\:border-\[\#c6f879\]:focus-within,
+html[data-theme="light"] .matrix-workspace-root .border-\[\#2b6336\] {
+  border-color: #2f6c3a !important;
+}
+
+html[data-theme="light"] .matrix-workspace-root [class*="hover:border-[#3"]:hover {
+  border-color: #7da380 !important;
+}
+
+/* Primary Text */
+html[data-theme="light"] .matrix-workspace-root .text-white,
+html[data-theme="light"] .matrix-workspace-root .text-\[\#eef4ec\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#eef6e9\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#eef6ea\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#eef7e9\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#edf5eb\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#f1f5ee\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#e6efe4\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#e6f1e4\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#e5efe3\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#e4efe2\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#e1ede0\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#dbe9d9\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#dce7da\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#dce8da\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#d6e4d5\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#cfe0cf\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#cad8ca\] {
+  color: #111a13 !important;
+}
+
+/* Muted Text (WCAG AA on #f8faf6 and #e4ede2) */
+html[data-theme="light"] .matrix-workspace-root .text-\[\#b8c8b9\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#b5c7b6\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#b2c5b3\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#a8b5a9\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#a6bca8\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#9fb5a1\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#9eb6a0\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#9eb99e\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#9db4a0\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#9cb49f\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#9cb39f\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#9bb39c\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#9bb09f\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#92a796\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#92a596\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#91a795\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#91a595\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#8ea592\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#879d8c\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#869c8a\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#849b88\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#839887\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#839a87\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#809684\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#7f9683\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#7e9582\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#7c9280\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#7c9181\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#7a907e\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#788e7c\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#758d7a\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#728876\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#728776\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#718576\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#6f8573\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#6f8373\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#6e8473\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#6d8272\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#667a69\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#4a7650\] {
+  color: #3e5543 !important;
+}
+
+/* Acid-lime text accents become crisp deep forest green on light surfaces */
+html[data-theme="light"] .matrix-workspace-root .text-\[\#c6f879\] {
+  color: #1e592a !important;
+}
+
+/* Keep dark-filled avatar badges & primary acid-lime buttons crisp in light mode */
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#314a35\] {
+  background-color: #27472c !important;
+}
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#314a35\] .text-\[\#c6f879\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#314a35\].text-\[\#c6f879\] {
+  color: #d9ff9c !important;
+}
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#c6f879\] {
+  background-color: #c6f879 !important;
+  color: #0b140a !important;
+  border: 1px solid #96cb50 !important;
+}
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#c6f879\] .text-\[\#0b140a\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#c6f879\] .text-\[\#112010\] {
+  color: #0b140a !important;
+}
+
+html[data-theme="light"] .matrix-workspace-root input:not(.bg-transparent):focus,
+html[data-theme="light"] .matrix-workspace-root select:focus,
+html[data-theme="light"] .matrix-workspace-root textarea:not(.bg-transparent):focus {
+  border-color: #2f6c3a !important;
+  box-shadow: 0 0 0 3px rgba(47, 108, 58, 0.14);
+}
+html[data-theme="light"] .matrix-workspace-root input::placeholder,
+html[data-theme="light"] .matrix-workspace-root textarea::placeholder {
+  color: #5b725e !important;
+}
+html[data-theme="light"] .matrix-workspace-root .bg-amber-950,
+html[data-theme="light"] .matrix-workspace-root .bg-amber-950\/30,
+html[data-theme="light"] .matrix-workspace-root .bg-amber-950\/50 {
+  background-color: #fef3c7 !important;
+}
+html[data-theme="light"] .matrix-workspace-root .text-amber-100,
+html[data-theme="light"] .matrix-workspace-root .text-amber-300,
+html[data-theme="light"] .matrix-workspace-root .text-amber-100\/80 {
+  color: #92400e !important;
+}
+html[data-theme="light"] .matrix-workspace-root .bg-rose-950,
+html[data-theme="light"] .matrix-workspace-root .bg-rose-950\/30,
+html[data-theme="light"] .matrix-workspace-root .bg-rose-950\/40,
+html[data-theme="light"] .matrix-workspace-root .bg-rose-950\/60,
+html[data-theme="light"] .matrix-workspace-root .hover\:bg-rose-950\/30:hover {
+  background-color: #ffe4e6 !important;
+}
+html[data-theme="light"] .matrix-workspace-root .text-rose-200,
+html[data-theme="light"] .matrix-workspace-root .text-rose-300,
+html[data-theme="light"] .matrix-workspace-root .hover\:text-rose-300:hover,
+html[data-theme="light"] .matrix-workspace-root .hover\:text-rose-400:hover {
+  color: #9f1239 !important;
+}
+
+/* Light theme typography refinement for rendered Markdown */
+html[data-theme="light"] .matrix-workspace-root .matrix-markdown li::marker {
+  color: #245e30 !important;
+}
+html[data-theme="light"] .matrix-workspace-root .matrix-markdown blockquote {
+  border-left-color: #2f6c3a !important;
+  background-color: #e6efe4 !important;
+}
+html[data-theme="light"] .matrix-workspace-root .matrix-markdown a {
+  color: #1e592a !important;
+  text-decoration-color: rgba(30, 89, 42, 0.45) !important;
+}
+html[data-theme="light"] .matrix-workspace-root .matrix-markdown code {
+  color: #184e23 !important;
+}

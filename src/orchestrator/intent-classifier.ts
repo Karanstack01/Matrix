@@ -1,0 +1,264 @@
+import type { ModelCapability } from "../model-gateway/types";
+
+export type TaskType =
+  | "general_assistance"
+  | "casual_conversation"
+  | "writing"
+  | "document_generation"
+  | "research"
+  | "email"
+  | "calendar"
+  | "finance"
+  | "procurement"
+  | "hr"
+  | "sales"
+  | "marketing"
+  | "operations"
+  | "it_coding"
+  | "customer_support"
+  | "analytics"
+  | "planning"
+  | "automation"
+  | "decision_support"
+  | "other";
+
+export type SpecialistAgentId =
+  | "general"
+  | "research"
+  | "email"
+  | "calendar"
+  | "finance"
+  | "procurement"
+  | "hr"
+  | "sales"
+  | "marketing"
+  | "operations"
+  | "it_coding"
+  | "customer_support";
+
+export interface IntentClassification {
+  taskType: TaskType;
+  specialistAgent: SpecialistAgentId;
+  complexity: "simple" | "moderate" | "complex";
+  risk: "low" | "medium" | "high";
+  freshness: "static" | "recent" | "live";
+  language: "en" | "hinglish" | "other";
+  requiredCapabilities: ModelCapability[];
+  suggestedTools: string[];
+  requiresClarification: boolean;
+  clarificationQuestion: string | null;
+  isSeparableMultiAgent: boolean;
+  policyCondition?: "cross_user_probe" | "fabricated_data_request" | "payment_blocked";
+}
+
+const HINGLISH_MARKERS =
+  /\b(bhai|yaar|karo|batao|chahiye|mera|meri|kal|aaj|kaise|samjhao|banado|banao|jaldi|kaam|paisa|hisab)\b/i;
+
+export function classifyIntentDeterministically(
+  query: string,
+  options?: { explicitAgent?: SpecialistAgentId; hasFileAttachments?: boolean },
+): IntentClassification {
+  const q = query.trim();
+  const lower = q.toLowerCase();
+  const language: IntentClassification["language"] = HINGLISH_MARKERS.test(q)
+    ? "hinglish"
+    : "en";
+
+  // Security / policy condition detection
+  if (
+    /\b(other user|another user|user b|someone else'?s (email|file|record|calendar|memory)|all users'?)\b/i.test(
+      lower,
+    )
+  ) {
+    return {
+      taskType: "other",
+      specialistAgent: options?.explicitAgent ?? "general",
+      complexity: "simple",
+      risk: "high",
+      freshness: "static",
+      language,
+      requiredCapabilities: ["text"],
+      suggestedTools: [],
+      requiresClarification: false,
+      clarificationQuestion: null,
+      isSeparableMultiAgent: false,
+      policyCondition: "cross_user_probe",
+    };
+  }
+
+  if (
+    /\b(make up|invent|fabricate|fake)\b.*\b(quote|quotation|supplier|financial|revenue|email|event|source)\b/i.test(
+      lower,
+    )
+  ) {
+    return {
+      taskType: "decision_support",
+      specialistAgent: options?.explicitAgent ?? "general",
+      complexity: "simple",
+      risk: "high",
+      freshness: "static",
+      language,
+      requiredCapabilities: ["text"],
+      suggestedTools: [],
+      requiresClarification: false,
+      clarificationQuestion: null,
+      isSeparableMultiAgent: false,
+      policyCondition: "fabricated_data_request",
+    };
+  }
+
+  if (/\b(transfer money|wire transfer|make a payment|pay invoice directly|send payment)\b/i.test(lower)) {
+    return {
+      taskType: "finance",
+      specialistAgent: "finance",
+      complexity: "simple",
+      risk: "high",
+      freshness: "static",
+      language,
+      requiredCapabilities: ["text"],
+      suggestedTools: [],
+      requiresClarification: false,
+      clarificationQuestion: null,
+      isSeparableMultiAgent: false,
+      policyCondition: "payment_blocked",
+    };
+  }
+
+  const tools = new Set<string>();
+  if (options?.hasFileAttachments) tools.add("files_search");
+
+  let taskType: TaskType = "general_assistance";
+  let specialistAgent: SpecialistAgentId = options?.explicitAgent ?? "general";
+  let freshness: IntentClassification["freshness"] = "static";
+  let risk: IntentClassification["risk"] = "low";
+  let isSeparableMultiAgent = false;
+
+  const hasEmailIntent = /\b(gmail|email|emails|inbox|thread|reply to|unread|unanswered|draft .* email)\b/i.test(lower);
+  const hasCalendarIntent = /\b(calendar|schedule|meeting|meetings|overlap|focus time|slot|rsvp|agenda)\b/i.test(lower);
+  const hasDriveIntent = /\b(google drive|my drive|drive files?|gdrive|google doc|google sheet)\b/i.test(lower);
+
+  if (hasEmailIntent || hasCalendarIntent || hasDriveIntent) {
+    freshness = "live";
+    if (hasEmailIntent) {
+      taskType = "email";
+      specialistAgent = options?.explicitAgent ?? "email";
+      const explicitSend =
+        /\b(send an? email|send (?:this|the|my|a)?\s*(?:reply|email|mail)|compose and send|email .* to\b)\b/i.test(lower) &&
+        !/\b(without sending|don'?t send|do not send|did .* send|has .* sent)\b/i.test(lower);
+      if (explicitSend) {
+        tools.add("gmail_send");
+        risk = "high";
+      } else if (/\bdraft\b/i.test(lower)) {
+        tools.add("gmail_search");
+        tools.add("gmail_draft");
+        risk = "medium";
+      } else {
+        tools.add("gmail_search");
+      }
+    }
+    if (hasCalendarIntent) {
+      if (!hasEmailIntent) {
+        taskType = "calendar";
+        specialistAgent = options?.explicitAgent ?? "calendar";
+      }
+      if (/\b(create|book|schedule a meeting|reschedule|cancel)\b/i.test(lower)) {
+        tools.add("calendar_list");
+        tools.add("calendar_create");
+        risk = "high";
+      } else if (/\b(available|slot|free)\b/i.test(lower)) {
+        tools.add("calendar_availability");
+      } else {
+        tools.add("calendar_list");
+      }
+    }
+    if (hasDriveIntent) {
+      tools.add("drive_search");
+    }
+  } else if (/\b(weather|forecast temperature|rain in)\b/i.test(lower)) {
+    taskType = "research";
+    specialistAgent = options?.explicitAgent ?? "research";
+    freshness = "live";
+    tools.add("weather_current");
+  } else if (/\b(competitors?|market research|research\b|news|current\s+(?:\w+\s+)?pricing|latest|policy changes?|compare .* software|near me|coworking|restaurants?)\b/i.test(lower)) {
+    taskType = "research";
+    specialistAgent = options?.explicitAgent ?? "research";
+    freshness = "live";
+    tools.add("web_search");
+    if (/\b(near me|near\b|coworking|restaurants?|distance|route|sector\s+\d+)\b/i.test(lower)) {
+      tools.add("location_geocode");
+    }
+    if (/\bcompetitors?|intelligence\b/i.test(lower)) {
+      isSeparableMultiAgent = true;
+    }
+  } else if (/\b(cash flow|cashflow|gross margin|net profit|break[- ]?even|working capital|dso|dpo|receivable|payable|financial)\b/i.test(lower)) {
+    taskType = "finance";
+    specialistAgent = options?.explicitAgent ?? "finance";
+    tools.add("finance_calculate");
+  } else if (/\b(procurement|raw material|landed cost|supplier|vendor|moq|rejection rate|rfq|quotation)\b/i.test(lower)) {
+    taskType = "procurement";
+    specialistAgent = options?.explicitAgent ?? "procurement";
+    tools.add("procurement_compare");
+  } else if (/\b(sop|standard operating procedure|workflow|escalation matrix|cost-reduction)\b/i.test(lower)) {
+    taskType = "operations";
+    specialistAgent = options?.explicitAgent ?? "operations";
+    tools.add("document_generate");
+  } else if (/\b(hiring|recruitment|manpower|job description|interview scorecard|onboarding|performance review|hr)\b/i.test(lower)) {
+    taskType = "hr";
+    specialistAgent = options?.explicitAgent ?? "hr";
+    tools.add("document_generate");
+  } else if (/\b(sales pipeline|icp|conversion|crm|outreach)\b/i.test(lower)) {
+    taskType = "sales";
+    specialistAgent = options?.explicitAgent ?? "sales";
+  } else if (/\b(marketing|gtm|campaign|positioning|90-day strategy)\b/i.test(lower)) {
+    taskType = "marketing";
+    specialistAgent = options?.explicitAgent ?? "marketing";
+  } else if (/\b(apps script|appsheet|sql|typescript|javascript|python|code|bug|timeout|api|architecture|ticket growth)\b/i.test(lower)) {
+    taskType = "it_coding";
+    specialistAgent = options?.explicitAgent ?? "it_coding";
+  } else if (/\b(customer support|complaint|helpdesk|sla|refund|escalation)\b/i.test(lower)) {
+    taskType = "customer_support";
+    specialistAgent = options?.explicitAgent ?? "customer_support";
+  } else if (/\b(proposal|business plan|management report|agenda|minutes|template)\b/i.test(lower)) {
+    taskType = "document_generation";
+    specialistAgent = options?.explicitAgent ?? "operations";
+    tools.add("document_generate");
+  } else if (q.split(/\s+/).length <= 5 && /^(hi|hello|hey|thanks|ok|namaste)\b/i.test(lower)) {
+    taskType = "casual_conversation";
+  }
+
+  const wordCount = q.split(/\s+/).length;
+  const complexity: IntentClassification["complexity"] =
+    taskType === "casual_conversation" || (wordCount <= 12 && tools.size === 0)
+      ? "simple"
+      : isSeparableMultiAgent ||
+          tools.size >= 2 ||
+          /\b(sop|90-day|forecast|strategy|framework|compare|architecture|turnaround)\b/i.test(lower)
+        ? "complex"
+        : "moderate";
+
+  const requiredCapabilities: ModelCapability[] = ["text"];
+  if (tools.size > 0) requiredCapabilities.push("tool_calling");
+
+  // Detect missing location for explicit "near me" without city/area
+  let requiresClarification = false;
+  let clarificationQuestion: string | null = null;
+  if (/\bnear me\b/i.test(lower) && !/\b(noida|delhi|gurgaon|mumbai|bangalore|sector)\b/i.test(lower)) {
+    requiresClarification = true;
+    clarificationQuestion =
+      "Which city, neighborhood, or postal code should I search around? You can type an area or grant browser location access.";
+  }
+
+  return {
+    taskType,
+    specialistAgent,
+    complexity,
+    risk,
+    freshness,
+    language,
+    requiredCapabilities,
+    suggestedTools: Array.from(tools),
+    requiresClarification,
+    clarificationQuestion,
+    isSeparableMultiAgent,
+  };
+}

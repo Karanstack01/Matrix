@@ -1,0 +1,619 @@
+import { decryptSecret } from "../config/crypto";
+import { getEnv } from "../config/env";
+import { getDb, type AuthContext } from "../database/client";
+import { recordModelUsage } from "../observability/audit";
+import { logEvent } from "../observability/logger";
+import { MatrixError } from "../shared/errors";
+import { AnthropicAdapter } from "./adapters/anthropic";
+import { GeminiAdapter } from "./adapters/gemini";
+import { MockModelAdapter } from "./adapters/mock";
+import { OpenAIAdapter } from "./adapters/openai";
+import { OpenAICompatibleAdapter } from "./adapters/openai-compatible";
+import { estimateCostUsd } from "./capability-registry";
+import {
+  selectModelRoutes,
+  type ConfiguredProviderEntry,
+  type RouteCandidate,
+} from "./routing/router";
+import type {
+  ModelAdapter,
+  ModelCapability,
+  ModelRequest,
+  ModelResponse,
+  ModelStreamChunk,
+  ProviderId,
+} from "./types";
+
+export function buildAdapterFromCredentials(params: {
+  providerId: ProviderId;
+  apiKey: string;
+  baseUrl?: string;
+  defaultModel?: string;
+}): ModelAdapter {
+  switch (params.providerId) {
+    case "openai":
+      return new OpenAIAdapter({
+        apiKey: params.apiKey,
+        baseUrl: params.baseUrl,
+        defaultModel: params.defaultModel,
+      });
+    case "gemini":
+      return new GeminiAdapter({
+        apiKey: params.apiKey,
+        baseUrl: params.baseUrl,
+        defaultModel: params.defaultModel,
+      });
+    case "anthropic":
+      return new AnthropicAdapter({
+        apiKey: params.apiKey,
+        baseUrl: params.baseUrl,
+        defaultModel: params.defaultModel,
+      });
+    case "custom_openai":
+    case "groq":
+    case "mistral":
+    case "deepseek":
+      return new OpenAICompatibleAdapter({
+        providerId: params.providerId,
+        apiKey: params.apiKey,
+        baseUrl: params.baseUrl,
+        defaultModel: params.defaultModel,
+      });
+    case "mock":
+      return new MockModelAdapter();
+  }
+}
+
+export async function resolveConfiguredProvidersForUser(
+  ctx?: Pick<AuthContext, "userId" | "tenantId">,
+): Promise<ConfiguredProviderEntry[]> {
+  const env = getEnv();
+  const entries = new Map<ProviderId, ConfiguredProviderEntry>();
+
+  // 1. Load environment-configured server providers (never exposed to frontend)
+  if (env.OPENAI_API_KEY) {
+    const model = env.OPENAI_DEFAULT_MODEL || "gpt-4.1-mini";
+    entries.set("openai", {
+      providerId: "openai",
+      adapter: buildAdapterFromCredentials({
+        providerId: "openai",
+        apiKey: env.OPENAI_API_KEY,
+        baseUrl: env.OPENAI_BASE_URL,
+        defaultModel: model,
+      }),
+      defaultModel: model,
+      enabled: true,
+      allowFailover: true,
+    });
+  }
+  if (env.GOOGLE_GEMINI_API_KEY) {
+    const model = env.GEMINI_DEFAULT_MODEL || "gemini-2.5-flash";
+    entries.set("gemini", {
+      providerId: "gemini",
+      adapter: buildAdapterFromCredentials({
+        providerId: "gemini",
+        apiKey: env.GOOGLE_GEMINI_API_KEY,
+        baseUrl: env.GEMINI_BASE_URL,
+        defaultModel: model,
+      }),
+      defaultModel: model,
+      enabled: true,
+      allowFailover: true,
+    });
+  }
+  if (env.ANTHROPIC_API_KEY) {
+    const model = env.ANTHROPIC_DEFAULT_MODEL || "claude-sonnet-4-20250514";
+    entries.set("anthropic", {
+      providerId: "anthropic",
+      adapter: buildAdapterFromCredentials({
+        providerId: "anthropic",
+        apiKey: env.ANTHROPIC_API_KEY,
+        baseUrl: env.ANTHROPIC_BASE_URL,
+        defaultModel: model,
+      }),
+      defaultModel: model,
+      enabled: true,
+      allowFailover: true,
+    });
+  }
+  if (env.CUSTOM_LLM_API_KEY && env.CUSTOM_LLM_BASE_URL) {
+    const model = env.CUSTOM_LLM_DEFAULT_MODEL || "custom-model";
+    entries.set("custom_openai", {
+      providerId: "custom_openai",
+      adapter: buildAdapterFromCredentials({
+        providerId: "custom_openai",
+        apiKey: env.CUSTOM_LLM_API_KEY,
+        baseUrl: env.CUSTOM_LLM_BASE_URL,
+        defaultModel: model,
+      }),
+      defaultModel: model,
+      enabled: true,
+      allowFailover: true,
+    });
+  }
+  if (env.GROQ_API_KEY) {
+    const model = env.GROQ_DEFAULT_MODEL || "llama-3.3-70b-versatile";
+    entries.set("groq", {
+      providerId: "groq",
+      adapter: buildAdapterFromCredentials({
+        providerId: "groq",
+        apiKey: env.GROQ_API_KEY,
+        baseUrl: env.GROQ_BASE_URL,
+        defaultModel: model,
+      }),
+      defaultModel: model,
+      enabled: true,
+      allowFailover: true,
+    });
+  }
+  if (env.MISTRAL_API_KEY) {
+    const model = env.MISTRAL_DEFAULT_MODEL || "mistral-large-latest";
+    entries.set("mistral", {
+      providerId: "mistral",
+      adapter: buildAdapterFromCredentials({
+        providerId: "mistral",
+        apiKey: env.MISTRAL_API_KEY,
+        baseUrl: env.MISTRAL_BASE_URL,
+        defaultModel: model,
+      }),
+      defaultModel: model,
+      enabled: true,
+      allowFailover: true,
+    });
+  }
+  if (env.DEEPSEEK_API_KEY) {
+    const model = env.DEEPSEEK_DEFAULT_MODEL || "deepseek-chat";
+    entries.set("deepseek", {
+      providerId: "deepseek",
+      adapter: buildAdapterFromCredentials({
+        providerId: "deepseek",
+        apiKey: env.DEEPSEEK_API_KEY,
+        baseUrl: env.DEEPSEEK_BASE_URL,
+        defaultModel: model,
+      }),
+      defaultModel: model,
+      enabled: true,
+      allowFailover: true,
+    });
+  }
+
+  // 2. Overlay user/tenant saved provider configurations & encrypted DB secrets
+  if (ctx) {
+    const savedProviders = await getDb().modelProvider.findMany({
+      where: { tenantId: ctx.tenantId, userId: ctx.userId },
+      include: { secrets: { take: 1, orderBy: { updatedAt: "desc" } } },
+    });
+
+    for (const sp of savedProviders) {
+      const pid = sp.providerId as ProviderId;
+      if (pid === "mock") continue;
+
+      let apiKey: string | undefined;
+      const sec = sp.secrets[0];
+      if (sec) {
+        try {
+          apiKey = decryptSecret({
+            ciphertext: sec.ciphertext,
+            iv: sec.iv,
+            authTag: sec.authTag,
+          });
+        } catch (err) {
+          logEvent("error", "Failed to decrypt provider key", {
+            providerId: pid,
+            error: err instanceof Error ? err.message : "unknown",
+          });
+        }
+      }
+
+      if (!apiKey) {
+        // Check if existing env entry provides the key
+        const envKeyMap: Partial<Record<ProviderId, string | undefined>> = {
+          openai: env.OPENAI_API_KEY,
+          gemini: env.GOOGLE_GEMINI_API_KEY,
+          anthropic: env.ANTHROPIC_API_KEY,
+          custom_openai: env.CUSTOM_LLM_API_KEY,
+          groq: env.GROQ_API_KEY,
+          mistral: env.MISTRAL_API_KEY,
+          deepseek: env.DEEPSEEK_API_KEY,
+        };
+        apiKey = envKeyMap[pid];
+      }
+
+      if (!apiKey) continue;
+
+      let taskRouting: Partial<Record<string, string>> | undefined;
+      if (sp.taskRoutingJson) {
+        try {
+          taskRouting = JSON.parse(sp.taskRoutingJson) as Partial<
+            Record<string, string>
+          >;
+        } catch {
+          // ignore malformed routing JSON
+        }
+      }
+
+      let priority = 100;
+      if (sp.parametersJson) {
+        try {
+          const parsedParams = JSON.parse(sp.parametersJson) as { priority?: unknown };
+          if (typeof parsedParams.priority === "number" && Number.isFinite(parsedParams.priority)) {
+            priority = parsedParams.priority;
+          }
+        } catch {
+          // ignore malformed parameters JSON
+        }
+      }
+
+      entries.set(pid, {
+        providerId: pid,
+        adapter: buildAdapterFromCredentials({
+          providerId: pid,
+          apiKey,
+          baseUrl: sp.baseUrl ?? undefined,
+          defaultModel: sp.defaultModel,
+        }),
+        defaultModel: sp.defaultModel,
+        enabled: sp.enabled,
+        allowFailover: sp.allowFailover,
+        priority,
+        lastHealthStatus: sp.lastHealthStatus,
+        taskRouting,
+      });
+    }
+  }
+
+  // 3. Explicit mock adapter ONLY when MATRIX_ALLOW_MOCK_PROVIDER=true
+  if (env.MATRIX_ALLOW_MOCK_PROVIDER) {
+    entries.set("mock", {
+      providerId: "mock",
+      adapter: new MockModelAdapter(),
+      defaultModel: "matrix-local-mock",
+      enabled: true,
+      allowFailover: false,
+      priority: 999,
+    });
+  }
+
+  return Array.from(entries.values()).sort(
+    (a, b) => (a.priority ?? 100) - (b.priority ?? 100),
+  );
+}
+
+async function recordPassiveProviderFailure(
+  ctx: GatewayExecutionContext,
+  providerId: ProviderId,
+  err: unknown,
+): Promise<void> {
+  if (!ctx.auth || ctx.providersOverride || providerId === "mock") return;
+  if (err instanceof MatrixError && err.code === "TIMEOUT" && err.message.includes("cancelled")) {
+    return;
+  }
+  const errCode =
+    err instanceof MatrixError ? err.code : "PROVIDER_UNAVAILABLE";
+  const errMsg =
+    err instanceof Error ? err.message.slice(0, 220) : "Provider call failed";
+  try {
+    await getDb().modelProvider.updateMany({
+      where: {
+        tenantId: ctx.auth.tenantId,
+        userId: ctx.auth.userId,
+        providerId,
+      },
+      data: {
+        lastHealthStatus: errCode,
+        lastHealthMessage: errMsg,
+        lastCheckedAt: new Date(),
+      },
+    });
+  } catch {
+    // Non-blocking passive status update
+  }
+}
+
+export interface GatewayExecutionContext {
+  auth?: AuthContext;
+  requestId: string;
+  taskType: string;
+  requiredCapabilities: ModelCapability[];
+  preferredProviderId?: ProviderId;
+  preferredModelId?: string;
+  allowFailover?: boolean;
+  providersOverride?: ConfiguredProviderEntry[];
+  failedProviderIds?: Set<ProviderId>;
+  onFailover?: (info: {
+    failedProviderId: ProviderId;
+    nextProviderId: ProviderId;
+    nextModelId: string;
+    error: string;
+  }) => void;
+}
+
+export interface GatewayResponse {
+  response: ModelResponse;
+  route: RouteCandidate;
+  failoverUsed: boolean;
+  latencyMs: number;
+}
+
+export async function generateViaGateway(
+  request: Omit<ModelRequest, "model"> & { model?: string },
+  ctx: GatewayExecutionContext,
+): Promise<GatewayResponse> {
+  const providers =
+    ctx.providersOverride ?? (await resolveConfiguredProvidersForUser(ctx.auth));
+
+  if (providers.length === 0) {
+    throw new MatrixError({
+      code: "PROVIDER_UNAVAILABLE",
+      message:
+        "No AI model provider credentials are configured. Add an OpenAI, Gemini, Anthropic, or Custom OpenAI-compatible key in Settings -> Providers (or enable MATRIX_ALLOW_MOCK_PROVIDER=true for local simulation).",
+      statusCode: 503,
+    });
+  }
+
+  const routing = selectModelRoutes(providers, {
+    taskType: ctx.taskType,
+    requiredCapabilities: ctx.requiredCapabilities,
+    preferredProviderId: ctx.preferredProviderId,
+    preferredModelId: ctx.preferredModelId,
+    allowCrossProviderFailover: ctx.allowFailover ?? true,
+    excludeProviderIds: ctx.failedProviderIds,
+  });
+
+  if (!routing.primary) {
+    throw new MatrixError({
+      code: "CAPABILITY_UNSUPPORTED",
+      message: `No enabled provider satisfies required capabilities [${ctx.requiredCapabilities.join(", ")}].`,
+      details: { rejected: routing.rejectedReasons },
+    });
+  }
+
+  const attempts: RouteCandidate[] = [routing.primary, ...routing.fallbacks];
+  let lastErr: unknown;
+  let lastFailedId: ProviderId | null = null;
+  let lastFailedMsg = "";
+
+  for (let i = 0; i < attempts.length; i++) {
+    const candidate = attempts[i]!;
+    if (i > 0 && lastFailedId) {
+      ctx.onFailover?.({
+        failedProviderId: lastFailedId,
+        nextProviderId: candidate.providerId,
+        nextModelId: request.model || candidate.modelId,
+        error: lastFailedMsg,
+      });
+    }
+    const start = Date.now();
+    try {
+      const response = await candidate.adapter.generate({
+        ...request,
+        model: request.model || candidate.modelId,
+      });
+      const latencyMs = Date.now() - start;
+
+      if (ctx.auth) {
+        await recordModelUsage({
+          tenantId: ctx.auth.tenantId,
+          userId: ctx.auth.userId,
+          requestId: ctx.requestId,
+          providerId: candidate.providerId,
+          modelId: candidate.modelId,
+          taskType: ctx.taskType,
+          inputTokens: response.usage?.inputTokens,
+          outputTokens: response.usage?.outputTokens,
+          latencyMs,
+          estimatedCostUsd: estimateCostUsd(
+            candidate.descriptor,
+            response.usage?.inputTokens,
+            response.usage?.outputTokens,
+          ),
+          status: i > 0 ? "failover" : "success",
+        });
+      }
+
+      return {
+        response,
+        route: candidate,
+        failoverUsed: i > 0,
+        latencyMs,
+      };
+    } catch (err) {
+      const latencyMs = Date.now() - start;
+      lastErr = err;
+      lastFailedId = candidate.providerId;
+      lastFailedMsg = err instanceof Error ? err.message : "Provider error";
+      ctx.failedProviderIds?.add(candidate.providerId);
+      const errCode =
+        err instanceof MatrixError ? err.code : "PROVIDER_UNAVAILABLE";
+
+      if (ctx.auth) {
+        await recordModelUsage({
+          tenantId: ctx.auth.tenantId,
+          userId: ctx.auth.userId,
+          requestId: ctx.requestId,
+          providerId: candidate.providerId,
+          modelId: candidate.modelId,
+          taskType: ctx.taskType,
+          latencyMs,
+          status: "error",
+          errorCode: errCode,
+        });
+        await recordPassiveProviderFailure(ctx, candidate.providerId, err);
+      }
+
+      // Do not failover blindly on non-idempotent calls or caller cancellation
+      if (request.idempotent === false || request.signal?.aborted) {
+        throw err;
+      }
+      logEvent("warn", "Model route failed; evaluating failover", {
+        requestId: ctx.requestId,
+        providerId: candidate.providerId,
+        modelId: candidate.modelId,
+        errorCode: errCode,
+      });
+    }
+  }
+
+  throw lastErr;
+}
+
+export async function* streamViaGateway(
+  request: Omit<ModelRequest, "model"> & { model?: string },
+  ctx: GatewayExecutionContext,
+): AsyncIterable<ModelStreamChunk & { route?: RouteCandidate }> {
+  const providers =
+    ctx.providersOverride ?? (await resolveConfiguredProvidersForUser(ctx.auth));
+
+  if (providers.length === 0) {
+    throw new MatrixError({
+      code: "PROVIDER_UNAVAILABLE",
+      message:
+        "No AI model provider credentials are configured. Add an API key in Settings -> Providers or enable MATRIX_ALLOW_MOCK_PROVIDER=true for local simulation.",
+      statusCode: 503,
+    });
+  }
+
+  const routing = selectModelRoutes(providers, {
+    taskType: ctx.taskType,
+    requiredCapabilities: ctx.requiredCapabilities,
+    preferredProviderId: ctx.preferredProviderId,
+    preferredModelId: ctx.preferredModelId,
+    allowCrossProviderFailover: ctx.allowFailover ?? true,
+    excludeProviderIds: ctx.failedProviderIds,
+  });
+
+  if (!routing.primary) {
+    throw new MatrixError({
+      code: "CAPABILITY_UNSUPPORTED",
+      message: `No enabled provider supports [${ctx.requiredCapabilities.join(", ")}].`,
+      details: { rejected: routing.rejectedReasons },
+    });
+  }
+
+  const attempts: RouteCandidate[] = [routing.primary, ...routing.fallbacks];
+  let lastErr: unknown;
+  let lastFailedId: ProviderId | null = null;
+  let lastFailedMsg = "";
+
+  for (let i = 0; i < attempts.length; i++) {
+    const candidate = attempts[i]!;
+    if (i > 0 && lastFailedId) {
+      ctx.onFailover?.({
+        failedProviderId: lastFailedId,
+        nextProviderId: candidate.providerId,
+        nextModelId: request.model || candidate.modelId,
+        error: lastFailedMsg,
+      });
+    }
+    const start = Date.now();
+    const modelId = request.model || candidate.modelId;
+    let yieldedDelta = false;
+
+    try {
+      if (!candidate.adapter.stream) {
+        const full = await candidate.adapter.generate({ ...request, model: modelId });
+        if (full.text) {
+          yieldedDelta = true;
+          yield { type: "delta", text: full.text, route: candidate };
+        }
+        if (ctx.auth) {
+          await recordModelUsage({
+            tenantId: ctx.auth.tenantId,
+            userId: ctx.auth.userId,
+            requestId: ctx.requestId,
+            providerId: candidate.providerId,
+            modelId,
+            taskType: ctx.taskType,
+            inputTokens: full.usage?.inputTokens,
+            outputTokens: full.usage?.outputTokens,
+            latencyMs: Date.now() - start,
+            estimatedCostUsd: estimateCostUsd(
+              candidate.descriptor,
+              full.usage?.inputTokens,
+              full.usage?.outputTokens,
+            ),
+            status: i > 0 ? "failover" : "success",
+          });
+        }
+        yield { type: "done", response: full, route: candidate };
+        return;
+      }
+
+      let finalResponse: ModelResponse = { text: "" };
+      for await (const chunk of candidate.adapter.stream({ ...request, model: modelId })) {
+        if (chunk.type === "delta" && chunk.text) {
+          yieldedDelta = true;
+          yield { ...chunk, route: candidate };
+        } else if (chunk.type === "done") {
+          finalResponse = chunk.response;
+        }
+      }
+
+      if (!yieldedDelta && !finalResponse.text?.trim()) {
+        throw new MatrixError({
+          code: "PROVIDER_UNAVAILABLE",
+          message: `Provider "${candidate.providerId}" completed without streaming any output.`,
+          retryable: true,
+        });
+      }
+
+      if (!yieldedDelta && finalResponse.text?.trim()) {
+        yieldedDelta = true;
+        yield { type: "delta", text: finalResponse.text, route: candidate };
+      }
+
+      const latencyMs = Date.now() - start;
+      if (ctx.auth) {
+        await recordModelUsage({
+          tenantId: ctx.auth.tenantId,
+          userId: ctx.auth.userId,
+          requestId: ctx.requestId,
+          providerId: candidate.providerId,
+          modelId,
+          taskType: ctx.taskType,
+          inputTokens: finalResponse.usage?.inputTokens,
+          outputTokens: finalResponse.usage?.outputTokens,
+          latencyMs,
+          estimatedCostUsd: estimateCostUsd(
+            candidate.descriptor,
+            finalResponse.usage?.inputTokens,
+            finalResponse.usage?.outputTokens,
+          ),
+          status: i > 0 ? "failover" : "success",
+        });
+      }
+      yield { type: "done", response: finalResponse, route: candidate };
+      return;
+    } catch (err) {
+      lastErr = err;
+      lastFailedId = candidate.providerId;
+      lastFailedMsg = err instanceof Error ? err.message : "Provider error";
+      ctx.failedProviderIds?.add(candidate.providerId);
+      if (ctx.auth) {
+        await recordModelUsage({
+          tenantId: ctx.auth.tenantId,
+          userId: ctx.auth.userId,
+          requestId: ctx.requestId,
+          providerId: candidate.providerId,
+          modelId,
+          taskType: ctx.taskType,
+          latencyMs: Date.now() - start,
+          status: "error",
+          errorCode: err instanceof MatrixError ? err.code : "PROVIDER_UNAVAILABLE",
+        });
+        await recordPassiveProviderFailure(ctx, candidate.providerId, err);
+      }
+      // Cannot transparently failover mid-stream once tokens have already been yielded to client
+      if (yieldedDelta || request.idempotent === false || request.signal?.aborted) {
+        throw err;
+      }
+      logEvent("warn", "Stream route failed before first token; failing over", {
+        requestId: ctx.requestId,
+        providerId: candidate.providerId,
+        modelId,
+      });
+    }
+  }
+
+  throw lastErr;
+}
