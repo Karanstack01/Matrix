@@ -6,6 +6,7 @@ import { GET as meRoute } from "@/app/api/auth/me/route";
 import { GET as providersGet, POST as providersPost } from "@/app/api/providers/route";
 import { PATCH as providerPatchById, DELETE as providerDeleteById } from "@/app/api/providers/[id]/route";
 import { GET as modelsGet } from "@/app/api/models/route";
+import { GET as conversationsListGet } from "@/app/api/conversations/route";
 import { GET as conversationGet } from "@/app/api/conversations/[id]/route";
 import { getDb } from "@matrix/database/client";
 import { GET as memoryGet, POST as memoryPost } from "@/app/api/memory/route";
@@ -223,6 +224,60 @@ describe("E2E API Route Journey", () => {
     );
     expect(userMsgs.length).toBe(2);
     expect(userMsgs[1]?.content).toBe("reworked question: summarize gross margin");
+
+    // Verify conversation search filters across title, activeAgent, and message content + exposes updatedAt
+    const convAllRes = await conversationsListGet(
+      makeJsonReq("http://localhost:3000/api/conversations", "GET", undefined, sessionCookie),
+    );
+    expect(convAllRes.status).toBe(200);
+    const convAll = (await convAllRes.json()) as {
+      conversations: Array<{ id: string; activeAgent: string; updatedAt: string }>;
+    };
+    expect(convAll.conversations.length).toBeGreaterThanOrEqual(1);
+    expect(convAll.conversations[0]?.updatedAt).toBeTruthy();
+
+    const convByMsgRes = await conversationsListGet(
+      makeJsonReq(
+        "http://localhost:3000/api/conversations?q=gross%20margin",
+        "GET",
+        undefined,
+        sessionCookie,
+      ),
+    );
+    expect(convByMsgRes.status).toBe(200);
+    const convByMsg = (await convByMsgRes.json()) as {
+      conversations: Array<{ id: string }>;
+    };
+    expect(convByMsg.conversations.some((c) => c.id === chatJson.conversationId)).toBe(true);
+
+    const matchedAgent = convAll.conversations[0]!.activeAgent;
+    const convByAgentRes = await conversationsListGet(
+      makeJsonReq(
+        `http://localhost:3000/api/conversations?q=${encodeURIComponent(matchedAgent)}`,
+        "GET",
+        undefined,
+        sessionCookie,
+      ),
+    );
+    expect(convByAgentRes.status).toBe(200);
+    const convByAgent = (await convByAgentRes.json()) as {
+      conversations: Array<{ id: string }>;
+    };
+    expect(convByAgent.conversations.some((c) => c.id === chatJson.conversationId)).toBe(true);
+
+    const convEmptyRes = await conversationsListGet(
+      makeJsonReq(
+        "http://localhost:3000/api/conversations?q=__no_matching_matrix_history__",
+        "GET",
+        undefined,
+        sessionCookie,
+      ),
+    );
+    expect(convEmptyRes.status).toBe(200);
+    const convEmpty = (await convEmptyRes.json()) as {
+      conversations: Array<{ id: string }>;
+    };
+    expect(convEmpty.conversations.length).toBe(0);
 
     // Delete configured provider & verify removal
     const pDel = await providerDeleteById(

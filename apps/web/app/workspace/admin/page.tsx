@@ -14,7 +14,16 @@ interface UsageTotals {
 
 export default function AdminObservabilityPage() {
   const [totals, setTotals] = useState<UsageTotals | null>(null);
-  const [auditLogs, setAuditLogs] = useState<Array<{ id: string; action: string; resource: string; outcome: string; createdAt: string }>>([]);
+  const [auditLogs, setAuditLogs] = useState<
+    Array<{
+      id: string;
+      action: string;
+      resource: string;
+      outcome: string;
+      detailJson?: string | null;
+      createdAt: string;
+    }>
+  >([]);
   const [evaluations, setEvaluations] = useState<Array<{ id: string; totalScore: number; gate: string; regenerated: boolean; createdAt: string }>>([]);
 
   useEffect(() => {
@@ -101,23 +110,58 @@ export default function AdminObservabilityPage() {
               {auditLogs.length === 0 ? (
                 <p className="py-4 text-xs text-[#7c9280]">No audit events recorded yet.</p>
               ) : (
-                auditLogs.map((l) => (
-                  <div key={l.id} className="flex items-center justify-between gap-3 py-2.5 text-xs">
-                    <div className="min-w-0">
-                      <div className="truncate font-semibold text-white">{l.action}</div>
-                      <div className="font-mono-label truncate text-[10px] text-[#788e7c]">
-                        {l.resource}
+                auditLogs.map((l) => {
+                  let detailText: string | null = null;
+                  if (l.detailJson) {
+                    try {
+                      const d = JSON.parse(l.detailJson) as Record<string, unknown>;
+                      detailText =
+                        typeof d.problemStatement === "string"
+                          ? d.problemStatement
+                          : typeof d.reason === "string"
+                            ? d.reason
+                            : typeof d.error === "string"
+                              ? d.error
+                              : Object.keys(d).length > 0
+                                ? JSON.stringify(d)
+                                : null;
+                    } catch {
+                      detailText = l.detailJson;
+                    }
+                  }
+                  return (
+                    <div key={l.id} className="space-y-1 py-2.5 text-xs">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-white">{l.action}</div>
+                          <div className="font-mono-label truncate text-[10px] text-[#788e7c]">
+                            {l.resource} · {new Date(l.createdAt).toLocaleString()}
+                          </div>
+                        </div>
+                        <span
+                          className={`font-mono-label shrink-0 text-[10px] uppercase ${
+                            l.outcome === "blocked" || l.outcome === "failure"
+                              ? "text-rose-300"
+                              : "text-[#c6f879]"
+                          }`}
+                        >
+                          {l.outcome}
+                        </span>
                       </div>
+                      {detailText && (
+                        <div
+                          className={`rounded border px-2 py-1 font-mono-label text-[10px] break-words ${
+                            l.outcome === "failure" || l.outcome === "blocked"
+                              ? "border-rose-500/30 bg-rose-950/30 text-rose-200"
+                              : "border-[#223025] bg-[#0b110d] text-[#9eb6a0]"
+                          }`}
+                        >
+                          {detailText}
+                        </div>
+                      )}
                     </div>
-                    <span
-                      className={`font-mono-label shrink-0 text-[10px] uppercase ${
-                        l.outcome === "blocked" ? "text-rose-300" : "text-[#c6f879]"
-                      }`}
-                    >
-                      {l.outcome}
-                    </span>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

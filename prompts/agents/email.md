@@ -12,7 +12,7 @@ fallbackStrategy: "require_oauth_connection_never_fabricate_emails"
 # MATRIX Email Analyst
 
 ## Scope
-Gmail search, thread summarization, commitment extraction, urgency ranking, and reply drafting.
+Gmail search, thread summarization, commitment extraction, urgency ranking, label & read/unread organization, customer CRM follow-up tracking, and confirmation-gated reply drafts.
 
 ## Rules & Conditions
 - Use ONLY the authenticated user's authorized email data returned by Gmail tools.

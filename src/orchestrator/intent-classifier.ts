@@ -161,18 +161,41 @@ export function classifyIntentDeterministically(
         taskType = "calendar";
         specialistAgent = options?.explicitAgent ?? "calendar";
       }
-      if (/\b(create|book|schedule a meeting|reschedule|cancel)\b/i.test(lower)) {
+      if (/\b(cancel|delete|remove)\b/i.test(lower)) {
+        tools.add("calendar_list");
+        tools.add("calendar_cancel");
+        risk = "high";
+      } else if (/\b(reschedule|update|move|modify|postpone|reminder|add attendee|invite)\b/i.test(lower)) {
+        tools.add("calendar_list");
+        tools.add("calendar_update");
+        risk = "high";
+      } else if (/\b(create|book|schedule a meeting)\b/i.test(lower)) {
         tools.add("calendar_list");
         tools.add("calendar_create");
         risk = "high";
-      } else if (/\b(available|slot|free)\b/i.test(lower)) {
+      } else if (/\b(available|availability|slot|free)\b/i.test(lower)) {
         tools.add("calendar_availability");
       } else {
+        if (/\b(which calendars|my calendars|list calendars|subscribed calendars)\b/i.test(lower)) {
+          tools.add("calendar_calendars_list");
+        }
         tools.add("calendar_list");
       }
     }
     if (hasDriveIntent) {
-      tools.add("drive_search");
+      if (/\b(delete|remove|trash)\b/i.test(lower)) {
+        tools.add("drive_search");
+        tools.add("drive_delete_file");
+        risk = "high";
+      } else if (/\b(create|upload|new\s+(?:google\s+)?(?:doc|document|file|folder))\b/i.test(lower)) {
+        tools.add("drive_search");
+        tools.add("drive_create_file");
+      } else if (/\b(read|summarize|open|contents?|info)\b/i.test(lower)) {
+        tools.add("drive_search");
+        tools.add("drive_read_file");
+      } else {
+        tools.add("drive_search");
+      }
     }
   } else if (/\b(weather|forecast temperature|rain in)\b/i.test(lower)) {
     taskType = "research";
@@ -198,6 +221,19 @@ export function classifyIntentDeterministically(
     taskType = "procurement";
     specialistAgent = options?.explicitAgent ?? "procurement";
     tools.add("procurement_compare");
+  } else if (
+    /\b(daily executive brief|daily brief|google workspace sync|sync google workspace|crm follow[- ]?up sweep|workflow status|run workflow|trigger workflow|background jobs?)\b/i.test(
+      lower,
+    )
+  ) {
+    taskType = "automation";
+    specialistAgent = options?.explicitAgent ?? "operations";
+    freshness = "live";
+    if (/\b(workflow status|background jobs?|job status|check .* workflow)\b/i.test(lower)) {
+      tools.add("workflow_status");
+    } else {
+      tools.add("workflow_run");
+    }
   } else if (/\b(sop|standard operating procedure|workflow|escalation matrix|cost-reduction)\b/i.test(lower)) {
     taskType = "operations";
     specialistAgent = options?.explicitAgent ?? "operations";
@@ -206,9 +242,12 @@ export function classifyIntentDeterministically(
     taskType = "hr";
     specialistAgent = options?.explicitAgent ?? "hr";
     tools.add("document_generate");
-  } else if (/\b(sales pipeline|icp|conversion|crm|outreach)\b/i.test(lower)) {
+  } else if (/\b(sales pipeline|icp|conversion|crm|outreach|customer interactions?|follow[- ]?up history)\b/i.test(lower)) {
     taskType = "sales";
     specialistAgent = options?.explicitAgent ?? "sales";
+    if (/\b(crm|customer|follow[- ]?up)\b/i.test(lower)) {
+      tools.add("crm_interactions_list");
+    }
   } else if (/\b(marketing|gtm|campaign|positioning|90-day strategy)\b/i.test(lower)) {
     taskType = "marketing";
     specialistAgent = options?.explicitAgent ?? "marketing";

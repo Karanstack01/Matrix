@@ -19,11 +19,11 @@ MATRIX is a modular, multi-model, tool-using personal and business AI operating 
    - Finance metrics (gross/operating/net margins, break-even revenue, current ratio, DSO, DPO, inventory days, cash conversion cycle) + multi-period reconciled cash-flow forecasts & sensitivity scenarios.
    - Procurement total landed cost & effective accepted-unit cost normalizer.
    - Export to validated `.md`, `.html`, `.csv` (formula-injection protected), `.json`, `.xlsx`, `.docx`, and `.pdf`.
-5. **Permission Gateway, Security & Governance (`src/tools/permissions/`, `src/auth/`, `src/memory/`)**
-   - AES-256-GCM encryption at rest for provider API keys & OAuth tokens; HTTP-only HMAC-signed session cookies; strict tenant/user isolation.
-   - Explicit confirmation preview & approval gate before external writes (`gmail_send`, `calendar_create`).
-   - Private file uploads with magic-byte checks, text extraction, and chunk retrieval.
-   - Weighted 8-dimension Quality Evaluator (0–100) + deterministic checks + grounded follow-up scoring.
+5. **Multi-Tenant Google Workspace, CRM, Governance & Security (`src/tools/`, `src/auth/`, `src/memory/`)**
+   - Multi-tenant Google OAuth 2.0 (Authorization Code + PKCE S256 + offline refresh), central backend credentials, AES-256-GCM token custody, live scope verification, and per-service status dashboard (`/workspace/integrations`).
+   - Full Gmail (`gmail.modify` labels, read/unread, thread AI summary & unsent drafting), CRM customer follow-up tracking (`/api/tools/crm`), Google Calendar (`calendar.calendarlist.readonly` + `calendar.events` multi-calendar search, conflict detection, attendees, reminders, approval-gated create/reschedule/cancel), and Google Drive (`drive.file` upload, create, read/summarize, edit, approval-gated delete).
+   - Background Google Workspace sync (`/api/integrations/google/sync`) and tracked automation workflows (`/api/tasks`, `/workspace/tasks`) with explicit confirmation gates (`gmail_send`, `calendar_create`, `calendar_update`, `calendar_cancel`, `drive_delete_file`).
+   - Private file uploads with magic-byte checks, text extraction, and chunk retrieval, plus synchronized SQLite (`prisma/schema.prisma`) and PostgreSQL (`prisma/schema.postgres.prisma`) schemas.
 
 ## Quick Local Setup
 

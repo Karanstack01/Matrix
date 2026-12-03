@@ -2,7 +2,11 @@ import { NextResponse } from "next/server";
 import { requireApiAuth, withApiHandler } from "@matrix/api/handlers";
 import { getConfiguredCapabilitiesSummary } from "@matrix/config/env";
 import { getDb } from "@matrix/database/client";
-import { GOOGLE_OAUTH_SCOPE_CATALOG } from "@matrix/tools/gmail/oauth";
+import {
+  GOOGLE_OAUTH_SCOPE_CATALOG,
+  satisfiesGoogleScope,
+  summarizeGoogleWorkspaceServices,
+} from "@matrix/tools/gmail/oauth";
 import {
   resolveGoogleOAuthClient,
   resolveMapsConfig,
@@ -22,8 +26,10 @@ export const GET = withApiHandler(async (req) => {
           id: true,
           provider: true,
           accountEmail: true,
+          googleAccountId: true,
           scopes: true,
           status: true,
+          lastError: true,
           lastSyncedAt: true,
         },
       }),
@@ -34,6 +40,15 @@ export const GET = withApiHandler(async (req) => {
       resolveWebSearchConfig(auth),
       resolveMapsConfig(auth),
     ]);
+
+  const googleRecord = integrations.find((i) => i.provider === "google");
+  const grantedGoogleScopes = googleRecord?.scopes
+    ? googleRecord.scopes.split(/\s+/).filter(Boolean)
+    : [];
+  const googleServices = summarizeGoogleWorkspaceServices(
+    grantedGoogleScopes,
+    googleRecord?.status,
+  );
 
   const permMap = new Map(permissions.map((p) => [p.toolName, p.policy]));
   const envCaps = getConfiguredCapabilitiesSummary();
@@ -46,12 +61,23 @@ export const GET = withApiHandler(async (req) => {
       isWriteLocked && storedPolicy === "allow"
         ? "ask"
         : storedPolicy ?? defaultPolicy;
+    const anyScopes = t.requiredAnyScopes ?? [];
+    const scopeSatisfied =
+      (t.requiredScopes.length === 0 && anyScopes.length === 0) ||
+      (googleRecord?.status === "connected" &&
+        t.requiredScopes.every((sc) =>
+          satisfiesGoogleScope(grantedGoogleScopes, sc),
+        ) &&
+        (anyScopes.length === 0 ||
+          anyScopes.some((sc) => satisfiesGoogleScope(grantedGoogleScopes, sc))));
 
     return {
       toolName: t.name,
       description: t.description,
       risk: t.risk,
       requiredScopes: t.requiredScopes,
+      requiredAnyScopes: anyScopes,
+      scopeSatisfied,
       policy: effectivePolicy,
       writeLocked: isWriteLocked,
     };
@@ -71,6 +97,16 @@ export const GET = withApiHandler(async (req) => {
         source: googleClient.source,
         clientIdHint: googleClient.clientIdHint ?? null,
         redirectUri: googleClient.redirectUri,
+      },
+      googleWorkspace: {
+        connected: googleRecord?.status === "connected",
+        status: googleRecord?.status ?? "disconnected",
+        accountEmail: googleRecord?.accountEmail ?? null,
+        googleAccountId: googleRecord?.googleAccountId ?? null,
+        lastError: googleRecord?.lastError ?? null,
+        lastSyncedAt: googleRecord?.lastSyncedAt ?? null,
+        grantedScopes: grantedGoogleScopes,
+        services: googleServices,
       },
       webSearch: {
         configured: webSearchCfg.configured,

@@ -5,6 +5,7 @@ import { getValidGoogleAccessToken } from "./oauth";
 const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
 const GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
 const GMAIL_COMPOSE_SCOPE = "https://www.googleapis.com/auth/gmail.compose";
+const GMAIL_MODIFY_SCOPE = "https://www.googleapis.com/auth/gmail.modify";
 
 export interface GmailThreadSummary {
   threadId: string;
@@ -15,6 +16,16 @@ export interface GmailThreadSummary {
   snippet: string;
   messageCount: number;
   awaitingUserReply: boolean;
+  labelIds?: string[];
+  isUnread?: boolean;
+}
+
+export interface GmailLabelSummary {
+  id: string;
+  name: string;
+  type: "system" | "user";
+  messagesUnread?: number;
+  threadsTotal?: number;
 }
 
 function getHeader(
@@ -71,6 +82,7 @@ export async function searchGmailThreads(
       id: string;
       messages?: Array<{
         snippet?: string;
+        labelIds?: string[];
         payload?: { headers?: Array<{ name?: string; value?: string }> };
       }>;
     };
@@ -81,6 +93,11 @@ export async function searchGmailThreads(
     const from = getHeader(headers, "From");
     const awaitingUserReply =
       Boolean(from) && !from.toLowerCase().includes(ctx.email.toLowerCase());
+    const labelSet = new Set<string>();
+    for (const msg of msgs) {
+      for (const lid of msg.labelIds ?? []) labelSet.add(lid);
+    }
+    const labelIds = Array.from(labelSet);
 
     threads.push({
       threadId: threadData.id,
@@ -91,6 +108,8 @@ export async function searchGmailThreads(
       snippet: lastMsg?.snippet ?? t.snippet ?? "",
       messageCount: msgs.length,
       awaitingUserReply,
+      labelIds,
+      isUnread: labelSet.has("UNREAD"),
     });
   }
 
@@ -151,27 +170,35 @@ export async function readGmailThread(ctx: AuthContext, threadId: string) {
     messages?: Array<{
       id: string;
       internalDate?: string;
+      labelIds?: string[];
       payload?: GmailMimePart & {
         headers?: Array<{ name?: string; value?: string }>;
       };
     }>;
   };
 
+  const labelSet = new Set<string>();
+  const messages = (data.messages ?? []).map((m) => {
+    const headers = m.payload?.headers;
+    const rawBody = extractBodyFromPayload(m.payload);
+    for (const lid of m.labelIds ?? []) labelSet.add(lid);
+
+    return {
+      messageId: m.id,
+      from: getHeader(headers, "From"),
+      to: getHeader(headers, "To"),
+      subject: getHeader(headers, "Subject"),
+      date: getHeader(headers, "Date"),
+      labelIds: m.labelIds ?? [],
+      bodyText: rawBody.slice(0, 6000),
+    };
+  });
+
   return {
     threadId: data.id,
-    messages: (data.messages ?? []).map((m) => {
-      const headers = m.payload?.headers;
-      const rawBody = extractBodyFromPayload(m.payload);
-
-      return {
-        messageId: m.id,
-        from: getHeader(headers, "From"),
-        to: getHeader(headers, "To"),
-        subject: getHeader(headers, "Subject"),
-        date: getHeader(headers, "Date"),
-        bodyText: rawBody.slice(0, 6000),
-      };
-    }),
+    labelIds: Array.from(labelSet),
+    isUnread: labelSet.has("UNREAD"),
+    messages,
   };
 }
 
@@ -261,4 +288,120 @@ export async function sendConfirmedGmailMessage(
     messageId: data.id,
     threadId: data.threadId,
   };
+}
+
+export async function listGmailLabels(
+  ctx: AuthContext,
+): Promise<{ labels: GmailLabelSummary[] }> {
+  const { accessToken } = await getValidGoogleAccessToken(ctx, GMAIL_READ_SCOPE);
+  const res = await fetchWithResilience(
+    `${GMAIL_API}/labels`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+    "gmail_labels_list",
+    { maxRetries: 1, timeoutMs: 10000 },
+  );
+  const data = (await res.json()) as {
+    labels?: Array<{
+      id: string;
+      name: string;
+      type?: string;
+      messagesUnread?: number;
+      threadsTotal?: number;
+    }>;
+  };
+  return {
+    labels: (data.labels ?? []).map((l) => ({
+      id: l.id,
+      name: l.name,
+      type: l.type === "system" ? "system" : "user",
+      messagesUnread: l.messagesUnread,
+      threadsTotal: l.threadsTotal,
+    })),
+  };
+}
+
+export async function createGmailLabel(
+  ctx: AuthContext,
+  params: { name: string },
+): Promise<{ created: true; label: GmailLabelSummary }> {
+  const { accessToken } = await getValidGoogleAccessToken(ctx, GMAIL_MODIFY_SCOPE);
+  const res = await fetchWithResilience(
+    `${GMAIL_API}/labels`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        name: params.name.trim(),
+        labelListVisibility: "labelShow",
+        messageListVisibility: "show",
+      }),
+    },
+    "gmail_create_label",
+    { maxRetries: 0, timeoutMs: 10000 },
+  );
+  const created = (await res.json()) as { id: string; name: string; type?: string };
+  return {
+    created: true,
+    label: {
+      id: created.id,
+      name: created.name,
+      type: created.type === "system" ? "system" : "user",
+    },
+  };
+}
+
+export async function modifyGmailThreadLabels(
+  ctx: AuthContext,
+  params: {
+    threadId: string;
+    addLabelIds?: string[];
+    removeLabelIds?: string[];
+  },
+): Promise<{ threadId: string; labelIds: string[]; isUnread: boolean }> {
+  const { accessToken } = await getValidGoogleAccessToken(ctx, GMAIL_MODIFY_SCOPE);
+  const res = await fetchWithResilience(
+    `${GMAIL_API}/threads/${encodeURIComponent(params.threadId)}/modify`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        addLabelIds: params.addLabelIds ?? [],
+        removeLabelIds: params.removeLabelIds ?? [],
+      }),
+    },
+    "gmail_modify_labels",
+    { maxRetries: 0, timeoutMs: 12000 },
+  );
+
+  const data = (await res.json()) as {
+    id?: string;
+    messages?: Array<{ labelIds?: string[] }>;
+  };
+  const labelSet = new Set<string>();
+  for (const m of data.messages ?? []) {
+    for (const lid of m.labelIds ?? []) labelSet.add(lid);
+  }
+  const labelIds = Array.from(labelSet);
+  return {
+    threadId: data.id || params.threadId,
+    labelIds,
+    isUnread: labelSet.has("UNREAD"),
+  };
+}
+
+export async function markGmailThreadReadStatus(
+  ctx: AuthContext,
+  params: { threadId: string; read: boolean },
+) {
+  return modifyGmailThreadLabels(ctx, {
+    threadId: params.threadId,
+    addLabelIds: params.read ? [] : ["UNREAD"],
+    removeLabelIds: params.read ? ["UNREAD"] : [],
+  });
 }

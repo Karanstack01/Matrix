@@ -1,8 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireApiAuth, withApiHandler } from "@matrix/api/handlers";
+import { getEnv } from "@matrix/config/env";
 import { MatrixError } from "@matrix/shared/errors";
-import { initiateGoogleOAuth } from "@matrix/tools/gmail/oauth";
+import {
+  GOOGLE_PKCE_COOKIE_NAME,
+  initiateGoogleOAuth,
+} from "@matrix/tools/gmail/oauth";
 
 const ConnectGoogleSchema = z.object({
   scopes: z.array(z.string()).optional(),
@@ -40,8 +44,16 @@ export const POST = withApiHandler(async (req) => {
   }
 
   const flow = await initiateGoogleOAuth(auth, scopes, { includeGrantedScopes });
-  return NextResponse.json({
+  const res = NextResponse.json({
     authUrl: flow.authUrl,
     scopes: flow.scopes,
   });
+  res.cookies.set(GOOGLE_PKCE_COOKIE_NAME, flow.sealedPkceCookie, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: getEnv().APP_URL.startsWith("https://"),
+    path: "/api/integrations/google",
+    maxAge: 600,
+  });
+  return res;
 });

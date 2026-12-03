@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { POST as registerRoute } from "@/app/api/auth/register/route";
 import { GET as integrationsGet } from "@/app/api/integrations/route";
 import { POST as integrationsConfigPost } from "@/app/api/integrations/config/route";
@@ -14,8 +14,15 @@ import type { ConfiguredProviderEntry } from "@matrix/model-gateway/routing/rout
 import type { ModelAdapter, ModelRequest, ModelResponse, ModelStreamChunk } from "@matrix/model-gateway/types";
 import { classifyIntentDeterministically } from "@matrix/orchestrator/intent-classifier";
 import { runMatrixOrchestrator } from "@matrix/orchestrator/orchestrator";
-import { validateRequestedGoogleScopes } from "@matrix/tools/gmail/oauth";
-import { resolveWebSearchConfig } from "@matrix/tools/integrations/config";
+import {
+  getValidGoogleAccessToken,
+  GOOGLE_PKCE_COOKIE_NAME,
+  handleGoogleOAuthCallback,
+  satisfiesGoogleScope,
+  summarizeGoogleWorkspaceServices,
+  validateRequestedGoogleScopes,
+} from "@matrix/tools/gmail/oauth";
+import { resolveGoogleOAuthClient, resolveWebSearchConfig } from "@matrix/tools/integrations/config";
 import { authorizeAndExecuteTool } from "@matrix/tools/permissions/gateway";
 import { getRegisteredTool } from "@matrix/tools/registry/registry";
 
@@ -33,7 +40,13 @@ function makeReq(url: string, method: string, body?: unknown, cookie?: string): 
 describe("Actual Permissions, Scopes & Encrypted API Connectors", () => {
   let ctxA: AuthContext;
   let ctxB: AuthContext;
+  let ctxC: AuthContext;
   let cookieA = "";
+  let cookieC = "";
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
 
   beforeAll(async () => {
     const suffix = Date.now();
@@ -73,6 +86,29 @@ describe("Actual Permissions, Scopes & Encrypted API Connectors", () => {
       tenantId: uB.tenantId,
       email: `perm_b_${suffix}@matrix.test`,
       name: "Perm User B",
+      role: "admin",
+      language: "en",
+      memoryEnabled: true,
+    };
+
+    const regC = await registerRoute(
+      makeReq("http://localhost:3000/api/auth/register", "POST", {
+        email: `perm_c_${suffix}@matrix.test`,
+        name: "Perm User C",
+        password,
+        workspaceName: "Org C Workspace",
+      }),
+    );
+    cookieC = regC.cookies.get(SESSION_COOKIE_NAME)!.value;
+    const uC = await getDb().user.findUniqueOrThrow({
+      where: { email: `perm_c_${suffix}@matrix.test` },
+      include: { memberships: true },
+    });
+    ctxC = {
+      userId: uC.id,
+      tenantId: uC.memberships[0]!.tenantId,
+      email: uC.email,
+      name: uC.name,
       role: "admin",
       language: "en",
       memoryEnabled: true,
@@ -445,5 +481,157 @@ describe("Actual Permissions, Scopes & Encrypted API Connectors", () => {
       if (chunk.type === "delta") streamedText += chunk.text;
     }
     expect(streamedText).toBe("Recovered via failover");
+  });
+
+  it("supports gmail.modify/calendarlist/drive.file scopes, sealed PKCE callback, central env precedence & 3-org isolation", async () => {
+    // 1. Scope catalog & hierarchy implications
+    const requested = validateRequestedGoogleScopes([
+      "https://www.googleapis.com/auth/gmail.modify",
+      "https://www.googleapis.com/auth/calendar.events",
+      "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+      "https://www.googleapis.com/auth/drive.file",
+    ]);
+    expect(requested).toContain("https://www.googleapis.com/auth/gmail.modify");
+    expect(requested).toContain("https://www.googleapis.com/auth/drive.file");
+    expect(
+      satisfiesGoogleScope(requested, "https://www.googleapis.com/auth/gmail.readonly"),
+    ).toBe(true);
+    expect(
+      satisfiesGoogleScope(requested, "https://www.googleapis.com/auth/gmail.compose"),
+    ).toBe(true);
+    expect(
+      satisfiesGoogleScope(requested, "https://www.googleapis.com/auth/calendar.readonly"),
+    ).toBe(true);
+
+    const svcSummary = summarizeGoogleWorkspaceServices(requested, "connected");
+    expect(svcSummary.gmail.status).toBe("connected");
+    expect(svcSummary.gmail.canModify).toBe(true);
+    expect(svcSummary.calendar.status).toBe("connected");
+    expect(svcSummary.calendar.canListCalendars).toBe(true);
+    expect(svcSummary.drive.status).toBe("app_files");
+
+    // 2. Backend env credentials take precedence over any workspace override
+    const prevCid = process.env.GOOGLE_CLIENT_ID;
+    const prevCsec = process.env.GOOGLE_CLIENT_SECRET;
+    process.env.GOOGLE_CLIENT_ID = "999999-envclient.apps.googleusercontent.com";
+    process.env.GOOGLE_CLIENT_SECRET = "GOCSPX-env-client-secret";
+    try {
+      const resolvedClient = await resolveGoogleOAuthClient(ctxA);
+      expect(resolvedClient.source).toBe("env");
+      expect(resolvedClient.clientId).toBe("999999-envclient.apps.googleusercontent.com");
+
+      // 3. Connect sets sealed HTTP-only PKCE cookie and prompt=select_account consent
+      const connectRes = await googleConnectPost(
+        makeReq(
+          "http://localhost:3000/api/integrations/google/connect",
+          "POST",
+          { scopes: requested },
+          cookieA,
+        ),
+      );
+      expect(connectRes.status).toBe(200);
+      const pkceCookie = connectRes.cookies.get(GOOGLE_PKCE_COOKIE_NAME)?.value;
+      expect(pkceCookie).toBeTruthy();
+
+      const { authUrl } = (await connectRes.json()) as { authUrl: string };
+      const parsedAuthUrl = new URL(authUrl);
+      expect(parsedAuthUrl.searchParams.get("prompt")).toBe("select_account consent");
+      const state = parsedAuthUrl.searchParams.get("state")!;
+      expect(state).toBeTruthy();
+
+      // Mock Google token & userinfo endpoints for Org C OAuth callback via sealed cookie
+      const connectC = await googleConnectPost(
+        makeReq(
+          "http://localhost:3000/api/integrations/google/connect",
+          "POST",
+          { scopes: requested },
+          cookieC,
+        ),
+      );
+      const pkceCookieC = connectC.cookies.get(GOOGLE_PKCE_COOKIE_NAME)!.value;
+      const stateC = new URL(
+        ((await connectC.json()) as { authUrl: string }).authUrl,
+      ).searchParams.get("state")!;
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string | URL) => {
+          const url = String(input);
+          if (url.includes("oauth2.googleapis.com/token")) {
+            return new Response(
+              JSON.stringify({
+                access_token: "ya29.org-c-live-access",
+                refresh_token: "1//org-c-live-refresh",
+                expires_in: 3600,
+                scope: requested.join(" "),
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.includes("googleapis.com/oauth2/v2/userinfo")) {
+            return new Response(
+              JSON.stringify({ id: "goog-sub-org-c-001", email: "ops@orgc.example" }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return new Response("{}", { status: 404 });
+        }),
+      );
+
+      // Tampered/mismatched PKCE cookie from Org A must not satisfy Org C state
+      await expect(
+        handleGoogleOAuthCallback({
+          code: "auth_code_c",
+          state: stateC,
+          sealedPkceCookie: pkceCookie,
+          currentAuth: ctxC,
+          requestId: "req_pkce_mismatch",
+        }),
+      ).rejects.toThrow(/OAUTH_EXPIRED|PKCE/i);
+
+      // Re-issue connect for Org C and verify callback saves googleAccountId & isolated dashboard
+      const connectC2 = await googleConnectPost(
+        makeReq(
+          "http://localhost:3000/api/integrations/google/connect",
+          "POST",
+          { scopes: requested },
+          cookieC,
+        ),
+      );
+      const pkceCookieC2 = connectC2.cookies.get(GOOGLE_PKCE_COOKIE_NAME)!.value;
+      const stateC2 = new URL(
+        ((await connectC2.json()) as { authUrl: string }).authUrl,
+      ).searchParams.get("state")!;
+
+      const integrationC = await handleGoogleOAuthCallback({
+        code: "auth_code_c_2",
+        state: stateC2,
+        sealedPkceCookie: pkceCookieC2,
+        currentAuth: ctxC,
+        requestId: "req_org_c_cb",
+      });
+      expect(integrationC.googleAccountId).toBe("goog-sub-org-c-001");
+      expect(integrationC.accountEmail).toBe("ops@orgc.example");
+
+      const intResC = await integrationsGet(
+        makeReq("http://localhost:3000/api/integrations", "GET", undefined, cookieC),
+      );
+      const intJsonC = await intResC.json();
+      expect(intJsonC.connectors.googleWorkspace.connected).toBe(true);
+      expect(intJsonC.connectors.googleWorkspace.services.gmail.status).toBe("connected");
+      expect(intJsonC.connectors.googleWorkspace.services.drive.status).toBe("app_files");
+
+      // Multi-tenant isolation across 3 orgs: Org B cannot read Org C or Org A Google tokens
+      await expect(
+        getValidGoogleAccessToken(ctxB, "https://www.googleapis.com/auth/gmail.modify"),
+      ).rejects.toThrow(/not connected/i);
+
+      expect(pkceCookieC).toBeTruthy();
+    } finally {
+      if (prevCid === undefined) delete process.env.GOOGLE_CLIENT_ID;
+      else process.env.GOOGLE_CLIENT_ID = prevCid;
+      if (prevCsec === undefined) delete process.env.GOOGLE_CLIENT_SECRET;
+      else process.env.GOOGLE_CLIENT_SECRET = prevCsec;
+    }
   });
 });

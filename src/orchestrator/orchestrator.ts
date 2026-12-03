@@ -12,7 +12,7 @@ import {
 import type { ConfiguredProviderEntry } from "../model-gateway/routing/router";
 import type { ModelMessage, ModelToolDefinition, ProviderId } from "../model-gateway/types";
 import { recordAuditLog } from "../observability/audit";
-import { createRequestId } from "../observability/logger";
+import { createRequestId, redactString } from "../observability/logger";
 import { runDeterministicResponseChecks } from "../quality/deterministic-checks";
 import {
   runQualityAuditWithModel,
@@ -24,6 +24,7 @@ import {
   resolveWebSearchConfig,
 } from "../tools/integrations/config";
 import { authorizeAndExecuteTool } from "../tools/permissions/gateway";
+import { satisfiesGoogleScope } from "../tools/gmail/oauth";
 import { getRegisteredTool, TOOL_REGISTRY } from "../tools/registry/registry";
 import { buildBoundedContext } from "./context-builder";
 import { formatFinalAssistantResponse } from "./formatter";
@@ -467,23 +468,32 @@ export async function runMatrixOrchestrator(
     input.providersOverride ?? (await resolveConfiguredProvidersForUser(input.auth));
   const failedProviderIds = new Set<ProviderId>();
 
+  const MATRIX_UNAVAILABLE_MSG =
+    "MATRIX is currently unavailable. Please try again in 5–10 minutes.";
+
   let rawResponseText = "";
   let usedProviderId: string | undefined;
   let usedModelId: string | undefined;
+  let modelUnavailable = false;
 
   if (providers.length === 0 || !providers.some((p) => p.enabled)) {
-    // Honest degraded fallback when user hasn't enabled/added any API key yet
-    disclosures.push(
-      "No active AI provider API key is currently enabled on the server. Add or enable an OpenAI, Gemini, Anthropic, Groq, Mistral, DeepSeek, or Custom OpenAI-compatible key in Settings -> Providers.",
-    );
-    rawResponseText = [
-      `### MATRIX Configuration Notice`,
-      `Your request was classified for **${composite.definition.name}** (\`${intent.taskType}\`, complexity: \`${intent.complexity}\`), and server-side security, memory, and tool permission checks completed.`,
-      "",
-      toolOutputs.length > 0
-        ? `**Tool outputs retrieved deterministically:**\n\`\`\`json\n${JSON.stringify(toolOutputs, null, 2).slice(0, 2500)}\n\`\`\``
-        : "Configure or enable at least one AI provider API key in **Settings -> Providers** to synthesize full natural-language responses and live multi-step tool orchestration.",
-    ].join("\n\n");
+    modelUnavailable = true;
+    await recordAuditLog({
+      tenantId: input.auth.tenantId,
+      userId: input.auth.userId,
+      requestId,
+      action: "chat.provider_unavailable",
+      resource: `conversation:${conversation.id}`,
+      outcome: "failure",
+      detail: {
+        problemStatement:
+          "No active AI provider API key is enabled or configured for this workspace.",
+        taskType: intent.taskType,
+        complexity: intent.complexity,
+        specialistAgent: intent.specialistAgent,
+      },
+    });
+    rawResponseText = MATRIX_UNAVAILABLE_MSG;
     emit({ type: "token", text: rawResponseText });
   } else {
     const hasRealModelProvider = providers.some(
@@ -494,10 +504,18 @@ export async function runMatrixOrchestrator(
       ? Array.from(TOOL_REGISTRY.values())
           .filter((t) => {
             if (runtimeCap.deniedTools.has(t.name)) return false;
-            if (t.requiredScopes.length === 0) return true;
-            return t.requiredScopes.every((sc) =>
-              runtimeCap.grantedGoogleScopes.has(sc),
-            );
+            const anyScopes = t.requiredAnyScopes ?? [];
+            const allOk =
+              t.requiredScopes.length === 0 ||
+              t.requiredScopes.every((sc) =>
+                satisfiesGoogleScope(runtimeCap.grantedGoogleScopes, sc),
+              );
+            const anyOk =
+              anyScopes.length === 0 ||
+              anyScopes.some((sc) =>
+                satisfiesGoogleScope(runtimeCap.grantedGoogleScopes, sc),
+              );
+            return allOk && anyOk;
           })
           .map((t) => ({
             name: t.name,
@@ -510,6 +528,7 @@ export async function runMatrixOrchestrator(
       auth: input.auth,
       requestId,
       taskType: intent.taskType,
+      complexity: intent.complexity,
       requiredCapabilities:
         exposedTools.length > 0
           ? (["text", "tool_calling"] as const)
@@ -530,234 +549,263 @@ export async function runMatrixOrchestrator(
         emit({
           type: "status",
           stage: "failover",
-          detail: `${info.failedProviderId} failed — falling back to ${info.nextProviderId}/${info.nextModelId}`,
+          detail: `Switching to backup route (${info.nextProviderId}/${info.nextModelId})`,
         });
       },
     };
 
-    if (hasRealModelProvider && exposedTools.length > 0) {
-      const loopMessages: ModelMessage[] = [...bounded.messages];
-      const MAX_TOOL_ROUNDS = 4;
+    try {
+      if (hasRealModelProvider && exposedTools.length > 0) {
+        const loopMessages: ModelMessage[] = [...bounded.messages];
+        const MAX_TOOL_ROUNDS = 4;
 
-      for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-        const gwRes = await generateViaGateway(
-          {
-            system: enrichedSystemPrompt,
-            messages: loopMessages,
-            tools: exposedTools,
-            temperature: composite.definition.recommendedTemperature,
-            signal: input.signal,
-          },
-          {
-            ...gatewayCtx,
-            requiredCapabilities: [...gatewayCtx.requiredCapabilities],
-          },
-        );
+        for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+          const gwRes = await generateViaGateway(
+            {
+              system: enrichedSystemPrompt,
+              messages: loopMessages,
+              tools: exposedTools,
+              temperature: composite.definition.recommendedTemperature,
+              signal: input.signal,
+            },
+            {
+              ...gatewayCtx,
+              requiredCapabilities: [...gatewayCtx.requiredCapabilities],
+            },
+          );
 
-        usedProviderId = gwRes.route.providerId;
-        usedModelId = gwRes.route.modelId;
+          usedProviderId = gwRes.route.providerId;
+          usedModelId = gwRes.route.modelId;
 
-        const modelToolCalls = gwRes.response.toolCalls;
-        if (!modelToolCalls || modelToolCalls.length === 0) {
-          rawResponseText = gwRes.response.text ?? "";
-          if (rawResponseText) {
-            emit({ type: "token", text: rawResponseText });
-          }
-          break;
-        }
-
-        loopMessages.push({
-          role: "assistant",
-          content: gwRes.response.text ?? "",
-          toolCalls: modelToolCalls,
-        });
-
-        for (const tc of modelToolCalls) {
-          const tool = getRegisteredTool(tc.name);
-          if (!tool) {
-            loopMessages.push({
-              role: "tool",
-              name: tc.name,
-              toolCallId: tc.id,
-              content: JSON.stringify({ error: `Tool "${tc.name}" is not registered.` }),
-            });
-            continue;
+          const modelToolCalls = gwRes.response.toolCalls;
+          if (!modelToolCalls || modelToolCalls.length === 0) {
+            rawResponseText = gwRes.response.text ?? "";
+            if (rawResponseText) {
+              emit({ type: "token", text: rawResponseText });
+            }
+            break;
           }
 
-          emit({
-            type: "tool_activity",
-            toolName: tool.name,
-            status: "running",
-            summary: `Invoking ${tool.name}`,
+          loopMessages.push({
+            role: "assistant",
+            content: gwRes.response.text ?? "",
+            toolCalls: modelToolCalls,
           });
 
-          try {
-            const parsedArgs =
-              typeof tc.arguments === "object" && tc.arguments !== null
-                ? tc.arguments
-                : {};
-            const gwToolResult = await authorizeAndExecuteTool(tool, parsedArgs, {
-              auth: input.auth,
-              requestId,
-              conversationId: conversation.id,
-              userLocation: input.userLocation,
-            });
-
-            if (
-              gwToolResult.status === "approval_required" &&
-              gwToolResult.approval
-            ) {
-              const apr = {
-                id: gwToolResult.approval.id,
-                toolName: tool.name,
-                previewTitle: gwToolResult.approval.previewTitle,
-                previewSummary: gwToolResult.approval.previewSummary,
-                payload: gwToolResult.approval.payload,
-              };
-              pendingApprovals.push(apr);
-              emit({ type: "approval_required", approval: apr });
-              emit({
-                type: "tool_activity",
-                toolName: tool.name,
-                status: "approval_required",
-                summary: apr.previewTitle,
-              });
+          for (const tc of modelToolCalls) {
+            const tool = getRegisteredTool(tc.name);
+            if (!tool) {
               loopMessages.push({
                 role: "tool",
-                name: tool.name,
+                name: tc.name,
                 toolCallId: tc.id,
-                content: JSON.stringify({
-                  status: "approval_required",
-                  approvalId: apr.id,
-                  previewTitle: apr.previewTitle,
-                  previewSummary: apr.previewSummary,
-                  note: "Queued cleanly for user confirmation before external execution.",
-                }),
+                content: JSON.stringify({ error: `Tool "${tc.name}" is not registered.` }),
               });
-            } else if (gwToolResult.status === "executed") {
-              if (!executedTools.includes(tool.name)) {
-                executedTools.push(tool.name);
-              }
-              const out = gwToolResult.output as Record<string, unknown>;
-              if (tool.name === "web_search" && Array.isArray(out?.results)) {
-                for (const r of out.results as Array<{
-                  title: string;
-                  url: string;
-                  publishedDate?: string;
-                }>) {
-                  webCitations.push({
-                    title: r.title,
-                    sourceType: "web",
-                    url: r.url,
-                    date: r.publishedDate ?? (out.retrievedAt as string | undefined),
-                  });
-                }
-              }
-              if (tool.name === "web_fetch" && out?.url) {
-                webCitations.push({
-                  title: String(out.title || out.domain || out.url),
-                  sourceType: "web",
-                  url: String(out.url),
-                  date: out.fetchedAt ? String(out.fetchedAt) : undefined,
-                });
-              }
-
-              emit({
-                type: "tool_activity",
-                toolName: tool.name,
-                status: "completed",
-              });
-
-              const srcKind = tool.name.startsWith("gmail")
-                ? "email"
-                : tool.name.startsWith("calendar")
-                  ? "calendar"
-                  : tool.name.startsWith("drive") || tool.name.startsWith("files")
-                    ? "file"
-                    : tool.name.startsWith("web")
-                      ? "web"
-                      : "tool_output";
-              const serialized = JSON.stringify(out ?? {});
-              const wrapped =
-                srcKind === "tool_output"
-                  ? serialized
-                  : wrapUntrustedExternalData(srcKind, tool.name, serialized);
-
-              loopMessages.push({
-                role: "tool",
-                name: tool.name,
-                toolCallId: tc.id,
-                content: wrapped.slice(0, 12000),
-              });
+              continue;
             }
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : "Tool execution failed";
-            disclosures.push(`Tool \`${tool.name}\`: ${msg}`);
+
             emit({
               type: "tool_activity",
               toolName: tool.name,
-              status: "unavailable",
-              summary: msg,
+              status: "running",
+              summary: `Invoking ${tool.name}`,
             });
-            loopMessages.push({
-              role: "tool",
-              name: tool.name,
-              toolCallId: tc.id,
-              content: JSON.stringify({ error: msg }),
-            });
+
+            try {
+              const parsedArgs =
+                typeof tc.arguments === "object" && tc.arguments !== null
+                  ? tc.arguments
+                  : {};
+              const gwToolResult = await authorizeAndExecuteTool(tool, parsedArgs, {
+                auth: input.auth,
+                requestId,
+                conversationId: conversation.id,
+                userLocation: input.userLocation,
+              });
+
+              if (
+                gwToolResult.status === "approval_required" &&
+                gwToolResult.approval
+              ) {
+                const apr = {
+                  id: gwToolResult.approval.id,
+                  toolName: tool.name,
+                  previewTitle: gwToolResult.approval.previewTitle,
+                  previewSummary: gwToolResult.approval.previewSummary,
+                  payload: gwToolResult.approval.payload,
+                };
+                pendingApprovals.push(apr);
+                emit({ type: "approval_required", approval: apr });
+                emit({
+                  type: "tool_activity",
+                  toolName: tool.name,
+                  status: "approval_required",
+                  summary: apr.previewTitle,
+                });
+                loopMessages.push({
+                  role: "tool",
+                  name: tool.name,
+                  toolCallId: tc.id,
+                  content: JSON.stringify({
+                    status: "approval_required",
+                    approvalId: apr.id,
+                    previewTitle: apr.previewTitle,
+                    previewSummary: apr.previewSummary,
+                    note: "Queued cleanly for user confirmation before external execution.",
+                  }),
+                });
+              } else if (gwToolResult.status === "executed") {
+                if (!executedTools.includes(tool.name)) {
+                  executedTools.push(tool.name);
+                }
+                const out = gwToolResult.output as Record<string, unknown>;
+                if (tool.name === "web_search" && Array.isArray(out?.results)) {
+                  for (const r of out.results as Array<{
+                    title: string;
+                    url: string;
+                    publishedDate?: string;
+                  }>) {
+                    webCitations.push({
+                      title: r.title,
+                      sourceType: "web",
+                      url: r.url,
+                      date: r.publishedDate ?? (out.retrievedAt as string | undefined),
+                    });
+                  }
+                }
+                if (tool.name === "web_fetch" && out?.url) {
+                  webCitations.push({
+                    title: String(out.title || out.domain || out.url),
+                    sourceType: "web",
+                    url: String(out.url),
+                    date: out.fetchedAt ? String(out.fetchedAt) : undefined,
+                  });
+                }
+
+                emit({
+                  type: "tool_activity",
+                  toolName: tool.name,
+                  status: "completed",
+                });
+
+                const srcKind = tool.name.startsWith("gmail")
+                  ? "email"
+                  : tool.name.startsWith("calendar")
+                    ? "calendar"
+                    : tool.name.startsWith("drive") || tool.name.startsWith("files")
+                      ? "file"
+                      : tool.name.startsWith("web")
+                        ? "web"
+                        : "tool_output";
+                const serialized = JSON.stringify(out ?? {});
+                const wrapped =
+                  srcKind === "tool_output"
+                    ? serialized
+                    : wrapUntrustedExternalData(srcKind, tool.name, serialized);
+
+                loopMessages.push({
+                  role: "tool",
+                  name: tool.name,
+                  toolCallId: tc.id,
+                  content: wrapped.slice(0, 12000),
+                });
+              }
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : "Tool execution failed";
+              disclosures.push(`Tool \`${tool.name}\`: ${msg}`);
+              emit({
+                type: "tool_activity",
+                toolName: tool.name,
+                status: "unavailable",
+                summary: msg,
+              });
+              loopMessages.push({
+                role: "tool",
+                name: tool.name,
+                toolCallId: tc.id,
+                content: JSON.stringify({ error: msg }),
+              });
+            }
           }
         }
-      }
 
-      if (!rawResponseText) {
-        const finalSynth = await generateViaGateway(
+        if (!rawResponseText) {
+          const finalSynth = await generateViaGateway(
+            {
+              system: enrichedSystemPrompt,
+              messages: loopMessages,
+              temperature: composite.definition.recommendedTemperature,
+              signal: input.signal,
+            },
+            { ...gatewayCtx, requiredCapabilities: ["text"] },
+          );
+          rawResponseText = finalSynth.response.text ?? "";
+          usedProviderId = finalSynth.route.providerId;
+          usedModelId = finalSynth.route.modelId;
+          if (rawResponseText) {
+            emit({ type: "token", text: rawResponseText });
+          }
+        }
+      } else if (input.onEvent) {
+        for await (const chunk of streamViaGateway(
           {
             system: enrichedSystemPrompt,
-            messages: loopMessages,
+            messages: bounded.messages,
             temperature: composite.definition.recommendedTemperature,
             signal: input.signal,
           },
-          { ...gatewayCtx, requiredCapabilities: ["text"] },
+          { ...gatewayCtx, requiredCapabilities: [...gatewayCtx.requiredCapabilities] },
+        )) {
+          if (chunk.route) {
+            usedProviderId = chunk.route.providerId;
+            usedModelId = chunk.route.modelId;
+          }
+          if (chunk.type === "delta" && chunk.text) {
+            rawResponseText += chunk.text;
+            emit({ type: "token", text: chunk.text });
+          }
+        }
+      } else {
+        const gwRes = await generateViaGateway(
+          {
+            system: enrichedSystemPrompt,
+            messages: bounded.messages,
+            temperature: composite.definition.recommendedTemperature,
+            signal: input.signal,
+          },
+          { ...gatewayCtx, requiredCapabilities: [...gatewayCtx.requiredCapabilities] },
         );
-        rawResponseText = finalSynth.response.text ?? "";
-        usedProviderId = finalSynth.route.providerId;
-        usedModelId = finalSynth.route.modelId;
-        if (rawResponseText) {
-          emit({ type: "token", text: rawResponseText });
-        }
+        rawResponseText = gwRes.response.text ?? "";
+        usedProviderId = gwRes.route.providerId;
+        usedModelId = gwRes.route.modelId;
       }
-    } else if (input.onEvent) {
-      for await (const chunk of streamViaGateway(
-        {
-          system: enrichedSystemPrompt,
-          messages: bounded.messages,
-          temperature: composite.definition.recommendedTemperature,
-          signal: input.signal,
-        },
-        { ...gatewayCtx, requiredCapabilities: [...gatewayCtx.requiredCapabilities] },
-      )) {
-        if (chunk.route) {
-          usedProviderId = chunk.route.providerId;
-          usedModelId = chunk.route.modelId;
-        }
-        if (chunk.type === "delta" && chunk.text) {
-          rawResponseText += chunk.text;
-          emit({ type: "token", text: chunk.text });
-        }
+    } catch (llmErr) {
+      if (input.signal?.aborted) {
+        throw llmErr;
       }
-    } else {
-      const gwRes = await generateViaGateway(
-        {
-          system: enrichedSystemPrompt,
-          messages: bounded.messages,
-          temperature: composite.definition.recommendedTemperature,
-          signal: input.signal,
+      modelUnavailable = true;
+      const problemStatement = redactString(
+        llmErr instanceof Error ? llmErr.message : "All active AI providers failed.",
+      ).slice(0, 400);
+
+      await recordAuditLog({
+        tenantId: input.auth.tenantId,
+        userId: input.auth.userId,
+        requestId,
+        action: "chat.provider_unavailable",
+        resource: `conversation:${conversation.id}`,
+        outcome: "failure",
+        detail: {
+          problemStatement,
+          failedProviders: Array.from(failedProviderIds),
+          taskType: intent.taskType,
+          complexity: intent.complexity,
+          specialistAgent: intent.specialistAgent,
         },
-        { ...gatewayCtx, requiredCapabilities: [...gatewayCtx.requiredCapabilities] },
-      );
-      rawResponseText = gwRes.response.text ?? "";
-      usedProviderId = gwRes.route.providerId;
-      usedModelId = gwRes.route.modelId;
+      });
+
+      rawResponseText = MATRIX_UNAVAILABLE_MSG;
+      emit({ type: "token", text: rawResponseText });
     }
   }
 
@@ -784,18 +832,20 @@ export async function runMatrixOrchestrator(
 
   // 15. Contextual follow-ups
   const activeProvidersCount = providers.filter((p) => p.enabled).length;
-  const followups = await generateContextualFollowups({
-    userQuery: input.message,
-    responseText: rawResponseText,
-    specialistAgent: intent.specialistAgent,
-    availableTools: composite.definition.defaultTools,
-    previousSuggestions: previousFollowups.map((f) => f.label),
-    auth: input.auth,
-    requestId,
-    providersOverride: providers,
-    failedProviderIds,
-    useModel: activeProvidersCount > 0,
-  });
+  const followups = modelUnavailable
+    ? []
+    : await generateContextualFollowups({
+        userQuery: input.message,
+        responseText: rawResponseText,
+        specialistAgent: intent.specialistAgent,
+        availableTools: composite.definition.defaultTools,
+        previousSuggestions: previousFollowups.map((f) => f.label),
+        auth: input.auth,
+        requestId,
+        providersOverride: providers,
+        failedProviderIds,
+        useModel: activeProvidersCount > 0,
+      });
 
   let evaluation = await runQualityAuditWithModel({
     userQuery: input.message,
@@ -808,57 +858,67 @@ export async function runMatrixOrchestrator(
     followupsCount: followups.length,
     auth: input.auth,
     requestId,
-    providersOverride: providers,
+    providersOverride: modelUnavailable ? [] : providers,
     failedProviderIds,
   });
 
   let regenerated = false;
-  if (evaluation.gate === "regenerate" && activeProvidersCount > 0 && evaluation.recommendedCorrections.length > 0) {
+  if (
+    !modelUnavailable &&
+    evaluation.gate === "regenerate" &&
+    activeProvidersCount > 0 &&
+    evaluation.recommendedCorrections.length > 0
+  ) {
     regenerated = true;
-    const retryRes = await generateViaGateway(
-      {
-        system: enrichedSystemPrompt,
-        messages: [
-          ...bounded.messages,
-          { role: "assistant", content: rawResponseText },
-          {
-            role: "user",
-            content: `Quality auditor feedback — revise once cleanly addressing: ${evaluation.recommendedCorrections.join("; ")}`,
-          },
-        ],
-        temperature: 0.2,
-      },
-      {
-        auth: input.auth,
-        requestId,
-        taskType: intent.taskType,
-        requiredCapabilities: ["text"],
-        providersOverride: providers,
-        failedProviderIds,
-      },
-    );
-    if (retryRes.response.text) {
-      rawResponseText = retryRes.response.text;
-      detChecks = runDeterministicResponseChecks({
-        responseText: rawResponseText,
-        requiresLiveSources: requiresLiveWebCitation,
-        providedCitationsCount: allCitations.length,
-        disclosuresCount: disclosures.length,
-        executedTools,
-        pendingApprovalsCount: pendingApprovals.length,
-      });
-      evaluation = await runQualityAuditWithModel({
-        userQuery: input.message,
-        responseText: rawResponseText,
-        toolSummary: executedTools.join(", ") || "none",
-        deterministicPassedAllCritical: detChecks.passedAllCritical,
-        deterministicIssues: detChecks.checks.filter((c) => !c.passed).map((c) => c.detail),
-        followupsCount: followups.length,
-        auth: input.auth,
-        requestId,
-        providersOverride: providers,
-        failedProviderIds,
-      });
+    try {
+      const retryRes = await generateViaGateway(
+        {
+          system: enrichedSystemPrompt,
+          messages: [
+            ...bounded.messages,
+            { role: "assistant", content: rawResponseText },
+            {
+              role: "user",
+              content: `Quality auditor feedback — revise once cleanly addressing: ${evaluation.recommendedCorrections.join("; ")}`,
+            },
+          ],
+          temperature: 0.2,
+        },
+        {
+          auth: input.auth,
+          requestId,
+          taskType: intent.taskType,
+          complexity: intent.complexity,
+          requiredCapabilities: ["text"],
+          providersOverride: providers,
+          failedProviderIds,
+        },
+      );
+      if (retryRes.response.text) {
+        rawResponseText = retryRes.response.text;
+        detChecks = runDeterministicResponseChecks({
+          responseText: rawResponseText,
+          requiresLiveSources: requiresLiveWebCitation,
+          providedCitationsCount: allCitations.length,
+          disclosuresCount: disclosures.length,
+          executedTools,
+          pendingApprovalsCount: pendingApprovals.length,
+        });
+        evaluation = await runQualityAuditWithModel({
+          userQuery: input.message,
+          responseText: rawResponseText,
+          toolSummary: executedTools.join(", ") || "none",
+          deterministicPassedAllCritical: detChecks.passedAllCritical,
+          deterministicIssues: detChecks.checks.filter((c) => !c.passed).map((c) => c.detail),
+          followupsCount: followups.length,
+          auth: input.auth,
+          requestId,
+          providersOverride: providers,
+          failedProviderIds,
+        });
+      }
+    } catch {
+      // Keep primary answer cleanly rather than exposing secondary regeneration errors
     }
   }
 
@@ -866,13 +926,15 @@ export async function runMatrixOrchestrator(
     rawResponseText = `MATRIX Quality Gate blocked delivery of the generated response due to a critical verification or safety boundary failure: ${evaluation.criticalReason ?? "Policy check failed."}`;
   }
 
-  const formattedContent = formatFinalAssistantResponse({
-    intent,
-    rawText: rawResponseText,
-    citations: allCitations,
-    pendingApprovals,
-    disclosures,
-  });
+  const formattedContent = modelUnavailable
+    ? rawResponseText
+    : formatFinalAssistantResponse({
+        intent,
+        rawText: rawResponseText,
+        citations: allCitations,
+        pendingApprovals,
+        disclosures,
+      });
 
   // 16. Persist message, evaluation, and followups
   const savedAssistantMsg = await prisma.message.create({
@@ -980,19 +1042,41 @@ function deriveDefaultToolArguments(
       else if (/\bthis week\b|\bweek\b/i.test(lower)) parts.push("newer_than:7d");
       return { query: parts.join(" "), maxResults: 10 };
     }
+    case "crm_interactions_list":
+      return { limit: 20 };
     case "drive_search": {
       const match = userMessage.match(/\b(?:named|about|for|matching)\s+["']?([A-Za-z0-9 _-]{2,60})["']?/i);
       return { query: match?.[1]?.trim() ?? "", maxResults: 10 };
     }
+    case "calendar_calendars_list":
+      return {};
     case "calendar_list": {
       const now = new Date();
       const week = new Date(now.getTime() + 7 * 86400 * 1000);
-      return { timeMin: now.toISOString(), timeMax: week.toISOString() };
+      const qMatch = userMessage.match(/\b(?:about|search|find|matching|for)\s+["']?([A-Za-z0-9 _-]{2,60})["']?/i);
+      return {
+        timeMin: now.toISOString(),
+        timeMax: week.toISOString(),
+        ...(qMatch?.[1] && !/^(my|the|next|this|today|tomorrow)$/i.test(qMatch[1].trim())
+          ? { q: qMatch[1].trim() }
+          : {}),
+      };
     }
     case "calendar_availability": {
       const now = new Date();
       const twoDays = new Date(now.getTime() + 2 * 86400 * 1000);
       return { timeMin: now.toISOString(), timeMax: twoDays.toISOString(), durationMinutes: 30 };
+    }
+    case "workflow_status":
+      return {};
+    case "workflow_run": {
+      if (/\bcrm\b|\bfollow[- ]?up\b/i.test(lower)) {
+        return { workflow: "crm_follow_up_sweep", background: false };
+      }
+      if (/\bbrief\b|\bdaily\b/i.test(lower)) {
+        return { workflow: "daily_executive_brief", background: false };
+      }
+      return { workflow: "google_workspace_sync", background: false };
     }
     case "weather_current": {
       const cityMatch = userMessage.match(/\bweather(?:\s+in|\s+for|\s+across)?\s+([A-Za-z\s,]+)/i);
@@ -1065,7 +1149,7 @@ async function loadRuntimeCapabilityContext(
     deniedTools.size > 0
       ? `- Denied Tools by User Policy: ${Array.from(deniedTools).join(", ")}`
       : `- Denied Tools by User Policy: none`,
-    "- External write tools (gmail_send, calendar_create) ALWAYS create an approval preview for explicit human confirmation and NEVER execute directly.",
+    "- External write/destructive tools (gmail_send, calendar_create, calendar_update, calendar_cancel, drive_delete_file) ALWAYS create an approval preview for explicit human confirmation and NEVER execute directly.",
   ];
 
   return {

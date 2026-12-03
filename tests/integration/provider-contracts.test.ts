@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { registerUser } from "@matrix/auth/session";
+import { getDb, type AuthContext } from "@matrix/database/client";
 import { AnthropicAdapter } from "@matrix/model-gateway/adapters/anthropic";
 import { GeminiAdapter } from "@matrix/model-gateway/adapters/gemini";
 import { OpenAIAdapter } from "@matrix/model-gateway/adapters/openai";
@@ -6,6 +8,7 @@ import { OpenAICompatibleAdapter } from "@matrix/model-gateway/adapters/openai-c
 import { generateViaGateway, streamViaGateway } from "@matrix/model-gateway/gateway";
 import { selectModelRoutes } from "@matrix/model-gateway/routing/router";
 import type { ProviderId } from "@matrix/model-gateway/types";
+import { runMatrixOrchestrator } from "@matrix/orchestrator/orchestrator";
 
 describe("Multi-Provider Adapter Contract & Failover Tests", () => {
   afterEach(() => {
@@ -288,5 +291,110 @@ describe("Multi-Provider Adapter Contract & Failover Tests", () => {
 
     expect(routed.primary?.providerId).toBe("gemini");
     expect(routed.fallbacks.map((f) => f.providerId)).toEqual(["anthropic"]);
+  });
+
+  it("routes simple day-to-day prompts to Gemini and advanced/complex prompts to stronger models at equal priority", () => {
+    const gemini = new GeminiAdapter({ apiKey: "g" });
+    const openai = new OpenAIAdapter({ apiKey: "o" });
+    const anthropic = new AnthropicAdapter({ apiKey: "a" });
+
+    const pool = [
+      {
+        providerId: "openai" as const,
+        adapter: openai,
+        defaultModel: "gpt-4.1",
+        enabled: true,
+        allowFailover: true,
+      },
+      {
+        providerId: "gemini" as const,
+        adapter: gemini,
+        defaultModel: "gemini-2.5-flash",
+        enabled: true,
+        allowFailover: true,
+      },
+      {
+        providerId: "anthropic" as const,
+        adapter: anthropic,
+        defaultModel: "claude-sonnet-4-20250514",
+        enabled: true,
+        allowFailover: true,
+      },
+    ];
+
+    const simpleRoute = selectModelRoutes(pool, {
+      taskType: "general_assistance",
+      complexity: "simple",
+      requiredCapabilities: ["text"],
+    });
+    expect(simpleRoute.primary?.providerId).toBe("gemini");
+
+    const advancedRoute = selectModelRoutes(pool, {
+      taskType: "finance",
+      complexity: "complex",
+      requiredCapabilities: ["text", "tool_calling"],
+    });
+    expect(["anthropic", "openai"]).toContain(advancedRoute.primary?.providerId);
+    expect(advancedRoute.fallbacks.some((f) => f.providerId === "gemini")).toBe(true);
+  });
+
+  it("returns friendly unavailability notice without raw API errors and saves actual problem to observability when all providers fail", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ error: { message: "secret-backend-invalid-key" } }), { status: 401 })),
+    );
+
+    const suffix = Date.now();
+    const user = await registerUser({
+      email: `obs_fail_${suffix}@matrix.test`,
+      name: "Obs Failover User",
+      password: "StrongPassword!2026",
+    });
+    const ctx: AuthContext = {
+      userId: user.userId,
+      tenantId: user.tenantId,
+      email: `obs_fail_${suffix}@matrix.test`,
+      name: "Obs Failover User",
+      role: "admin",
+      language: "en",
+      memoryEnabled: true,
+    };
+
+    const result = await runMatrixOrchestrator({
+      auth: ctx,
+      message: "Draft a 90-day cash flow analysis",
+      providersOverride: [
+        {
+          providerId: "gemini",
+          adapter: new GeminiAdapter({ apiKey: "AIza-fail-1" }),
+          defaultModel: "gemini-2.5-flash",
+          enabled: true,
+          allowFailover: true,
+        },
+        {
+          providerId: "openai",
+          adapter: new OpenAIAdapter({ apiKey: "sk-fail-2" }),
+          defaultModel: "gpt-4.1-mini",
+          enabled: true,
+          allowFailover: true,
+        },
+      ],
+    });
+
+    expect(result.content).toBe("MATRIX is currently unavailable. Please try again in 5–10 minutes.");
+    expect(result.content).not.toContain("secret-backend-invalid-key");
+    expect(result.content).not.toContain("401");
+
+    const auditEntry = await getDb().auditLog.findFirst({
+      where: {
+        tenantId: ctx.tenantId,
+        userId: ctx.userId,
+        action: "chat.provider_unavailable",
+      },
+      orderBy: { createdAt: "desc" },
+    });
+    expect(auditEntry).toBeTruthy();
+    expect(auditEntry!.outcome).toBe("failure");
+    expect(auditEntry!.detailJson).toContain("problemStatement");
   });
 });

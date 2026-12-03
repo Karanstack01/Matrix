@@ -3,6 +3,7 @@ const EXPLICIT_EXPORT_OR_DOCUMENT_REQUEST_RE =
 
 const NON_DELIVERABLE_PREFIXES = [
   "### MATRIX Configuration Notice",
+  "MATRIX is currently unavailable",
   "MATRIX Quality Gate blocked",
   "Which city, neighborhood, or postal code",
   "I cannot access, search, or reveal another user",

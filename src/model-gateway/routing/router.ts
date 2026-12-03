@@ -23,12 +23,72 @@ export interface ConfiguredProviderEntry {
 
 export interface RoutingQuery {
   taskType: string;
+  complexity?: "simple" | "moderate" | "complex";
   requiredCapabilities: ModelCapability[];
   preferredProviderId?: ProviderId;
   preferredModelId?: string;
   requiredResidencyZone?: string;
   allowCrossProviderFailover?: boolean;
   excludeProviderIds?: Set<ProviderId>;
+}
+
+const SIMPLE_DAY_TO_DAY_TASKS = new Set([
+  "casual_conversation",
+  "general_assistance",
+  "writing",
+  "other",
+]);
+
+const ADVANCED_SPECIALIST_TASKS = new Set([
+  "finance",
+  "procurement",
+  "it_coding",
+  "coding",
+  "operations",
+  "research",
+  "automation",
+  "sales",
+  "decision_support",
+  "analytics",
+  "document_generation",
+  "hr",
+  "marketing",
+  "email",
+  "calendar",
+]);
+
+// Fast / day-to-day queries prefer Gemini first; advanced / specialist queries prefer stronger reasoning providers first
+const SIMPLE_TIER_ORDER: ProviderId[] = [
+  "gemini",
+  "groq",
+  "openai",
+  "anthropic",
+  "deepseek",
+  "mistral",
+  "custom_openai",
+];
+
+const ADVANCED_TIER_ORDER: ProviderId[] = [
+  "anthropic",
+  "openai",
+  "deepseek",
+  "mistral",
+  "gemini",
+  "groq",
+  "custom_openai",
+];
+
+function getIntelligentTierRank(
+  providerId: ProviderId,
+  query: RoutingQuery,
+): number {
+  const isAdvanced =
+    query.complexity === "complex" ||
+    ADVANCED_SPECIALIST_TASKS.has(query.taskType) ||
+    (query.complexity === "moderate" && !SIMPLE_DAY_TO_DAY_TASKS.has(query.taskType));
+  const order = isAdvanced ? ADVANCED_TIER_ORDER : SIMPLE_TIER_ORDER;
+  const idx = order.indexOf(providerId);
+  return idx === -1 ? 99 : idx;
 }
 
 function isKnownFailingHealth(status?: string | null): boolean {
@@ -96,6 +156,10 @@ export function selectModelRoutes(
     const bPri = b.priority ?? 100;
     if (aPri !== bPri) return aPri - bPri;
 
+    // When complexity or specialist domain is present, intelligently route day-to-day queries to Gemini and complex tasks to flagship reasoning models
+    if (query.complexity !== undefined || !SIMPLE_DAY_TO_DAY_TASKS.has(query.taskType)) {
+      return getIntelligentTierRank(a.providerId, query) - getIntelligentTierRank(b.providerId, query);
+    }
     return 0;
   });
 

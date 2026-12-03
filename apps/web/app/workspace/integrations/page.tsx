@@ -2,19 +2,18 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
+  AlertTriangle,
   CalendarDays,
   CheckCircle2,
-  ChevronDown,
+  Clock,
   Globe,
-  KeyRound,
+  HardDrive,
   Lock,
   Mail,
   MapPin,
   Navigation,
   PlugZap,
   RefreshCw,
-  ShieldCheck,
-  Trash2,
   Unplug,
 } from "lucide-react";
 import { WorkspaceShell } from "@/components/WorkspaceShell";
@@ -24,8 +23,10 @@ interface IntegrationItem {
   id: string;
   provider: string;
   accountEmail?: string | null;
+  googleAccountId?: string | null;
   scopes: string;
   status: string;
+  lastError?: string | null;
   lastSyncedAt?: string | null;
 }
 
@@ -35,6 +36,7 @@ interface ScopeCatalogItem {
   label: string;
   service: "identity" | "gmail" | "calendar" | "drive";
   accessLevel: "read" | "draft" | "write";
+  scopeTier?: "non_sensitive" | "sensitive" | "restricted";
   description: string;
   recommendedBaseline: boolean;
 }
@@ -44,8 +46,38 @@ interface ToolPermissionItem {
   description: string;
   risk: "read" | "draft" | "write" | "destructive";
   requiredScopes: string[];
+  scopeSatisfied?: boolean;
   policy: "allow" | "ask" | "deny";
   writeLocked: boolean;
+}
+
+interface GoogleWorkspaceStatus {
+  connected: boolean;
+  status: string;
+  accountEmail: string | null;
+  googleAccountId: string | null;
+  lastError: string | null;
+  lastSyncedAt: string | null;
+  grantedScopes: string[];
+  services: {
+    gmail: {
+      status: "connected" | "read_only" | "write_only" | "disconnected" | "needs_reauth";
+      canRead: boolean;
+      canCompose: boolean;
+      canModify: boolean;
+    };
+    calendar: {
+      status: "connected" | "read_only" | "disconnected" | "needs_reauth";
+      canListCalendars: boolean;
+      canReadEvents: boolean;
+      canWriteEvents: boolean;
+    };
+    drive: {
+      status: "connected" | "read_only" | "app_files" | "disconnected" | "needs_reauth";
+      hasDriveFile: boolean;
+      hasDriveReadonly: boolean;
+    };
+  };
 }
 
 interface ConnectorsStatus {
@@ -55,6 +87,7 @@ interface ConnectorsStatus {
     clientIdHint: string | null;
     redirectUri: string;
   };
+  googleWorkspace?: GoogleWorkspaceStatus;
   webSearch: {
     configured: boolean;
     disabled?: boolean;
@@ -91,14 +124,7 @@ export default function IntegrationsPage() {
 
   const [message, setMessage] = useState<{ text: string; tone?: "ok" | "error" } | null>(null);
   const [verifyingGoogle, setVerifyingGoogle] = useState(false);
-  const [showOAuthSetup, setShowOAuthSetup] = useState(false);
-
-  // Encrypted workspace credential forms
-  const [googleClientId, setGoogleClientId] = useState("");
-  const [googleClientSecret, setGoogleClientSecret] = useState("");
-  const [googleRedirectUri, setGoogleRedirectUri] = useState(
-    "http://localhost:3000/api/integrations/google/callback",
-  );
+  const [syncingGoogle, setSyncingGoogle] = useState(false);
 
   const [searchProvider, setSearchProvider] = useState<"tavily" | "serper" | "brave">("tavily");
   const [searchApiKey, setSearchApiKey] = useState("");
@@ -124,13 +150,9 @@ export default function IntegrationsPage() {
     setToolPermissions(d.toolPermissions ?? []);
 
     if (d.connectors) {
-      setGoogleRedirectUri(d.connectors.googleOAuthClient.redirectUri);
       setSearchProvider(d.connectors.webSearch.provider);
       setSearchBaseUrl(d.connectors.webSearch.baseUrl ?? "");
       setMapsProvider(d.connectors.maps.provider);
-      if (!d.connectors.googleOAuthClient.configured) {
-        setShowOAuthSetup(true);
-      }
     }
 
     const googleRec = nextIntegrations.find((i) => i.provider === "google");
@@ -193,9 +215,8 @@ export default function IntegrationsPage() {
       error?: { message?: string };
     };
     if (!res.ok || !d.authUrl) {
-      setShowOAuthSetup(true);
       setMessage({
-        text: d.error?.message || "Google OAuth is not configured yet.",
+        text: d.error?.message || "Google OAuth is not configured on the backend yet.",
         tone: "error",
       });
       return;
@@ -219,40 +240,30 @@ export default function IntegrationsPage() {
     }
   };
 
+  const syncGoogleWorkspace = async () => {
+    setSyncingGoogle(true);
+    setMessage(null);
+    try {
+      const res = await fetch("/api/integrations/google/sync", { method: "POST" });
+      const d = (await res.json()) as {
+        synced?: boolean;
+        message?: string;
+        error?: { message?: string };
+      };
+      setMessage({
+        text: d.message || d.error?.message || "Synchronized Google Workspace state.",
+        tone: d.synced ? "ok" : "error",
+      });
+      await load();
+    } finally {
+      setSyncingGoogle(false);
+    }
+  };
+
   const disconnectGoogle = async () => {
     await fetch("/api/integrations/google/disconnect", { method: "POST" });
     setMessage({
       text: "Google OAuth token revoked with Google and wiped locally.",
-      tone: "ok",
-    });
-    await load();
-  };
-
-  const saveGoogleClientCreds = async (e: FormEvent) => {
-    e.preventDefault();
-    setMessage(null);
-    const res = await fetch("/api/integrations/config", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        service: "google_oauth_app",
-        clientId: googleClientId || undefined,
-        clientSecret: googleClientSecret || undefined,
-        redirectUri: googleRedirectUri || undefined,
-      }),
-    });
-    const d = (await res.json()) as { error?: { message?: string } };
-    if (!res.ok) {
-      setMessage({
-        text: d.error?.message || "Failed to save Google OAuth Client credentials.",
-        tone: "error",
-      });
-      return;
-    }
-    setGoogleClientId("");
-    setGoogleClientSecret("");
-    setMessage({
-      text: "Encrypted Google OAuth Client credentials saved server-side. Click Connect Google OAuth to grant consent.",
       tone: "ok",
     });
     await load();
@@ -376,7 +387,7 @@ export default function IntegrationsPage() {
           </div>
         )}
 
-        {/* Section 1: Google OAuth Permissions & Credentials */}
+        {/* Section 1: Google Workspace OAuth & Per-Service Dashboard */}
         <div className="rounded-xl border border-[#263629] bg-[#101812] p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="flex items-start gap-4">
@@ -386,59 +397,74 @@ export default function IntegrationsPage() {
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-base font-bold text-white">
-                    Google Account &amp; OAuth 2.0 Scopes
+                    Google Workspace Account &amp; OAuth 2.0
                   </h2>
                   <span
                     className={`font-mono-label rounded px-2 py-0.5 text-[10px] ${
                       googleRecord?.status === "connected"
                         ? "bg-[#213123] text-[#c6f879]"
-                        : "bg-[#1a241b] text-[#92a596]"
+                        : googleRecord?.status === "expired" || googleRecord?.status === "error"
+                          ? "bg-rose-950/50 text-rose-300"
+                          : "bg-[#1a241b] text-[#92a596]"
                     }`}
                   >
-                    {googleRecord?.status === "connected" ? "CONNECTED" : "DISCONNECTED"}
+                    {googleRecord?.status === "connected"
+                      ? "CONNECTED"
+                      : googleRecord?.status === "expired"
+                        ? "REAUTHORIZATION REQUIRED"
+                        : googleRecord?.status === "error"
+                          ? "ERROR"
+                          : "DISCONNECTED"}
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-[#8ea592]">
-                  PKCE S256 + signed HMAC state + AES-256-GCM encrypted refresh tokens. Select exact least-privilege scopes before requesting Google consent.
+                  Official Google OAuth 2.0 PKCE S256 with offline refresh and AES-256-GCM server-side token custody. Select your Google account and authorize only the permissions you need.
                 </p>
                 <div className="font-mono-label mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] text-[#9eb6a0]">
                   <span>
-                    OAuth App:{" "}
+                    Server OAuth App:{" "}
                     {connectors?.googleOAuthClient.configured
-                      ? `READY (${connectors.googleOAuthClient.source.toUpperCase()} · ${connectors.googleOAuthClient.clientIdHint || "configured"})`
-                      : "UNCONFIGURED"}
+                      ? `READY (${connectors.googleOAuthClient.source.toUpperCase()})`
+                      : "UNCONFIGURED (Set GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET in backend .env)"}
                   </span>
                   {googleRecord?.accountEmail && (
                     <span>Account: {googleRecord.accountEmail}</span>
+                  )}
+                  {googleRecord?.googleAccountId && (
+                    <span>Google ID: {googleRecord.googleAccountId}</span>
+                  )}
+                  {googleRecord?.lastSyncedAt && (
+                    <span className="inline-flex items-center gap-1">
+                      <Clock size={10} /> Last sync:{" "}
+                      {new Date(googleRecord.lastSyncedAt).toLocaleString()}
+                    </span>
                   )}
                 </div>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowOAuthSetup((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#324635] bg-[#141f16] px-3 py-2 text-xs font-bold text-[#dce8da] hover:border-[#c6f879]/70 active:scale-95"
-              >
-                <KeyRound size={13} className="text-[#c6f879]" />
-                OAuth App Keys
-                <ChevronDown
-                  size={13}
-                  className={`transition-transform duration-150 ${showOAuthSetup ? "rotate-180" : ""}`}
-                />
-              </button>
-
               {googleRecord?.status === "connected" && (
-                <button
-                  type="button"
-                  onClick={verifyGoogleLive}
-                  disabled={verifyingGoogle}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#324635] bg-[#141f16] px-3 py-2 text-xs font-bold text-[#dce8da] hover:border-[#c6f879]/70 active:scale-95 disabled:opacity-60"
-                >
-                  <RefreshCw size={13} className={verifyingGoogle ? "animate-spin" : ""} />
-                  Verify Live Scopes
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={syncGoogleWorkspace}
+                    disabled={syncingGoogle}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#324635] bg-[#141f16] px-3 py-2 text-xs font-bold text-[#c6f879] hover:border-[#c6f879]/70 active:scale-95 disabled:opacity-60"
+                  >
+                    <RefreshCw size={13} className={syncingGoogle ? "animate-spin" : ""} />
+                    Sync Now
+                  </button>
+                  <button
+                    type="button"
+                    onClick={verifyGoogleLive}
+                    disabled={verifyingGoogle}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#324635] bg-[#141f16] px-3 py-2 text-xs font-bold text-[#dce8da] hover:border-[#c6f879]/70 active:scale-95 disabled:opacity-60"
+                  >
+                    <RefreshCw size={13} className={verifyingGoogle ? "animate-spin" : ""} />
+                    Verify Live Scopes
+                  </button>
+                </>
               )}
 
               <button
@@ -448,90 +474,128 @@ export default function IntegrationsPage() {
               >
                 <PlugZap size={14} />
                 {googleRecord?.status === "connected"
-                  ? "Update Granted Permissions"
-                  : "Connect Google OAuth"}
+                  ? "Update Permissions / Switch Account"
+                  : googleRecord?.status === "expired" || googleRecord?.status === "error"
+                    ? "Reconnect Google Account"
+                    : "Connect Google Account"}
               </button>
 
-              {googleRecord?.status === "connected" && (
+              {(googleRecord?.status === "connected" ||
+                googleRecord?.status === "expired" ||
+                googleRecord?.status === "error") && (
                 <button
                   type="button"
                   onClick={disconnectGoogle}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 px-3 py-2 text-xs font-bold text-rose-300 hover:bg-rose-950/30 active:scale-95"
                 >
-                  <Unplug size={13} /> Revoke
+                  <Unplug size={13} /> Disconnect
                 </button>
               )}
             </div>
           </div>
 
-          {/* Expandable Encrypted Google Cloud OAuth App Config */}
-          {showOAuthSetup && (
-            <form
-              onSubmit={saveGoogleClientCreds}
-              className="mt-5 space-y-3 rounded-xl border border-[#2a3b2c] bg-[#0c120d] p-4"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-bold text-white">
-                  Google Cloud OAuth 2.0 Client Configuration (AES-256-GCM Encrypted)
-                </div>
-                {connectors?.googleOAuthClient.source === "workspace" && (
-                  <button
-                    type="button"
-                    onClick={() => clearConnector("google_oauth_app")}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-300 hover:underline"
-                  >
-                    <Trash2 size={11} /> Clear Saved Credentials
-                  </button>
-                )}
+          {/* Connection Error Banner */}
+          {(googleRecord?.lastError || googleRecord?.status === "expired") && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-500/40 bg-rose-950/30 px-4 py-3 text-xs text-rose-200">
+              <div className="flex items-center gap-2">
+                <AlertTriangle size={14} className="shrink-0" />
+                <span>
+                  {googleRecord.lastError ||
+                    "Google authorization expired or was revoked. Reconnect to restore sync."}
+                </span>
               </div>
-              <p className="text-[11px] text-[#8ea592]">
-                Enable <strong>Gmail API</strong>, <strong>Google Calendar API</strong>, and optionally{" "}
-                <strong>Google Drive API</strong> in Google Cloud Console. Authorize exact redirect URI:{" "}
-                <code className="rounded bg-[#141f16] px-1.5 py-0.5 text-[10px] text-[#c6f879]">
-                  {connectors?.googleOAuthClient.redirectUri || googleRedirectUri}
-                </code>
-              </p>
-
-              <div className="grid gap-3 md:grid-cols-3">
-                <label className="text-xs">
-                  <span className="text-[#8ea592]">Google Client ID</span>
-                  <input
-                    value={googleClientId}
-                    onChange={(e) => setGoogleClientId(e.target.value)}
-                    placeholder={connectors?.googleOAuthClient.clientIdHint || "xxxx.apps.googleusercontent.com"}
-                    className="mt-1 h-9 w-full rounded-lg border border-[#2c3d2f] bg-[#090e0a] px-3 text-xs text-white"
-                  />
-                </label>
-
-                <label className="text-xs">
-                  <span className="text-[#8ea592]">Google Client Secret</span>
-                  <input
-                    type="password"
-                    value={googleClientSecret}
-                    onChange={(e) => setGoogleClientSecret(e.target.value)}
-                    placeholder="GOCSPX-..."
-                    className="mt-1 h-9 w-full rounded-lg border border-[#2c3d2f] bg-[#090e0a] px-3 text-xs text-white"
-                  />
-                </label>
-
-                <label className="text-xs">
-                  <span className="text-[#8ea592]">Authorized Redirect URI</span>
-                  <input
-                    value={googleRedirectUri}
-                    onChange={(e) => setGoogleRedirectUri(e.target.value)}
-                    className="mt-1 h-9 w-full rounded-lg border border-[#2c3d2f] bg-[#090e0a] px-3 text-xs text-white"
-                  />
-                </label>
-              </div>
-
               <button
-                type="submit"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#324635] bg-[#141f16] px-3.5 py-1.5 text-xs font-bold text-[#c6f879] hover:border-[#c6f879]"
+                type="button"
+                onClick={connectGoogle}
+                className="rounded-md bg-[#c6f879] px-3 py-1 text-[11px] font-extrabold text-[#0b140a]"
               >
-                <ShieldCheck size={13} /> Save Encrypted OAuth Client
+                Reauthorize Now
               </button>
-            </form>
+            </div>
           )}
+
+          {/* Per-Service Connection Status Cards: Gmail, Calendar, Drive */}
+          <div className="mt-5 grid gap-3 md:grid-cols-3">
+            {(() => {
+              const svc = connectors?.googleWorkspace?.services;
+              const gmailState = svc?.gmail.status ?? "disconnected";
+              const calState = svc?.calendar.status ?? "disconnected";
+              const driveState = svc?.drive.status ?? "disconnected";
+
+              const cards = [
+                {
+                  key: "gmail",
+                  title: "Gmail",
+                  icon: Mail,
+                  status: gmailState,
+                  detail: svc?.gmail.canModify
+                    ? "Full modify access (read, search, labels, read/unread, drafts & approved send)"
+                    : svc?.gmail.canRead && svc?.gmail.canCompose
+                      ? "Read + Draft/Send enabled"
+                      : svc?.gmail.canRead
+                        ? "Read-only inbox & thread search"
+                        : "Not authorized yet",
+                },
+                {
+                  key: "calendar",
+                  title: "Google Calendar",
+                  icon: CalendarDays,
+                  status: calState,
+                  detail: svc?.calendar.canWriteEvents
+                    ? "Events read/write + calendar list discovery active"
+                    : svc?.calendar.canReadEvents
+                      ? "Read-only schedule, overlap & slot check"
+                      : "Not authorized yet",
+                },
+                {
+                  key: "drive",
+                  title: "Google Drive",
+                  icon: HardDrive,
+                  status: driveState,
+                  detail:
+                    svc?.drive.hasDriveFile && svc?.drive.hasDriveReadonly
+                      ? "Full read + app file management"
+                      : svc?.drive.hasDriveFile
+                        ? "App-scoped files (drive.file) enabled"
+                        : svc?.drive.hasDriveReadonly
+                          ? "Read-only Drive search active (restricted scope)"
+                          : "Not authorized yet",
+                },
+              ];
+
+              return cards.map((card) => {
+                const Icon = card.icon;
+                const badgeClass =
+                  card.status === "connected" || card.status === "app_files"
+                    ? "bg-[#213123] text-[#c6f879]"
+                    : card.status === "read_only" || card.status === "write_only"
+                      ? "bg-[#1a281d] text-[#9eb6a0]"
+                      : card.status === "needs_reauth"
+                        ? "bg-rose-950/50 text-rose-300"
+                        : "bg-[#161e17] text-[#7c9280]";
+
+                return (
+                  <div
+                    key={card.key}
+                    className="rounded-xl border border-[#253328] bg-[#0c120d] p-3.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-bold text-white">
+                        <Icon size={14} className="text-[#c6f879]" />
+                        {card.title}
+                      </div>
+                      <span
+                        className={`font-mono-label rounded px-1.5 py-0.5 text-[9px] uppercase ${badgeClass}`}
+                      >
+                        {card.status.replace("_", " ")}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-[11px] text-[#8ea592]">{card.detail}</p>
+                  </div>
+                );
+              });
+            })()}
+          </div>
 
           {/* Granular Google Scope Selector */}
           <div className="mt-5">
@@ -555,10 +619,18 @@ export default function IntegrationsPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSelectedScopes(scopeCatalog.map((s) => s.scope))}
+                  onClick={() =>
+                    setSelectedScopes([
+                      "https://www.googleapis.com/auth/userinfo.email",
+                      "https://www.googleapis.com/auth/gmail.modify",
+                      "https://www.googleapis.com/auth/calendar.events",
+                      "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+                      "https://www.googleapis.com/auth/drive.file",
+                    ])
+                  }
                   className="font-mono-label rounded border border-[#2d4030] bg-[#141f16] px-2 py-1 text-[10px] font-bold text-[#c6f879] hover:border-[#c6f879]"
                 >
-                  Enable Full Gmail + Calendar + Drive
+                  Workspace Standard (gmail.modify + calendar + drive.file)
                 </button>
               </div>
             </div>
@@ -593,6 +665,11 @@ export default function IntegrationsPage() {
                         >
                           {item.accessLevel}
                         </span>
+                        {item.scopeTier === "restricted" && (
+                          <span className="font-mono-label rounded bg-amber-950/40 px-1.5 py-0.5 text-[9px] text-amber-200">
+                            RESTRICTED
+                          </span>
+                        )}
                         {isGranted && (
                           <span className="font-mono-label inline-flex items-center gap-0.5 rounded bg-[#213123] px-1.5 py-0.5 text-[9px] text-[#c6f879]">
                             <CheckCircle2 size={9} /> GRANTED
@@ -882,7 +959,7 @@ export default function IntegrationsPage() {
                       {tool.risk}
                     </span>
                     {tool.requiredScopes.map((sc) => {
-                      const granted = grantedSet.has(sc);
+                      const granted = tool.scopeSatisfied ?? grantedSet.has(sc);
                       return (
                         <span
                           key={sc}

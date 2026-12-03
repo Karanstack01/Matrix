@@ -136,6 +136,18 @@ export async function resolveGoogleOAuthClient(
 ): Promise<ResolvedGoogleOAuthClient> {
   const env = getEnv(process.env.NODE_ENV === "test");
 
+  // Prefer centralized backend environment OAuth credentials so SaaS clients never manually manage OAuth keys
+  if (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET) {
+    return {
+      configured: true,
+      source: "env",
+      clientId: env.GOOGLE_CLIENT_ID,
+      clientSecret: env.GOOGLE_CLIENT_SECRET,
+      clientIdHint: maskSecret(env.GOOGLE_CLIENT_ID),
+      redirectUri: env.GOOGLE_REDIRECT_URI,
+    };
+  }
+
   if (ctx) {
     const [wsId, wsSecret, integration] = await Promise.all([
       getDecryptedWorkspaceSecret(ctx, "google_oauth_client_id"),
@@ -164,17 +176,6 @@ export async function resolveGoogleOAuthClient(
         redirectUri,
       };
     }
-  }
-
-  if (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET) {
-    return {
-      configured: true,
-      source: "env",
-      clientId: env.GOOGLE_CLIENT_ID,
-      clientSecret: env.GOOGLE_CLIENT_SECRET,
-      clientIdHint: maskSecret(env.GOOGLE_CLIENT_ID),
-      redirectUri: env.GOOGLE_REDIRECT_URI,
-    };
   }
 
   return {

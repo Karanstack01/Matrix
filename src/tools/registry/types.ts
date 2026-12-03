@@ -32,6 +32,7 @@ export interface MatrixTool<TInput = unknown, TOutput = unknown> {
   inputSchema: z.ZodType<TInput, z.ZodTypeDef, unknown>;
   jsonParametersSchema: Record<string, unknown>;
   requiredScopes: string[];
+  requiredAnyScopes?: string[];
   buildPreview?: (input: TInput) => ToolActionPreview;
   execute: (input: TInput, context: ToolContext) => Promise<TOutput>;
 }

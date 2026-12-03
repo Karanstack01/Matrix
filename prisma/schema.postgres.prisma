@@ -45,6 +45,7 @@ model User {
   followupSuggestions FollowupSuggestion[]
   feedbacks           Feedback[]
   jobs                Job[]
+  customerInteractions CustomerInteraction[]
 }
 
 model Tenant {
@@ -75,6 +76,7 @@ model Tenant {
   followupSuggestions FollowupSuggestion[]
   feedbacks           Feedback[]
   jobs                Job[]
+  customerInteractions CustomerInteraction[]
 }
 
 model Membership {
@@ -308,17 +310,19 @@ model ModelUsage {
 }
 
 model Integration {
-  id           String    @id @default(cuid())
-  tenantId     String
-  userId       String
-  provider     String
-  accountEmail String?
-  scopes       String    @default("")
-  status       String    @default("disconnected")
-  lastSyncedAt DateTime?
-  metadataJson String?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  id              String    @id @default(cuid())
+  tenantId        String
+  userId          String
+  provider        String
+  accountEmail    String?
+  googleAccountId String?
+  scopes          String    @default("")
+  status          String    @default("disconnected")
+  lastError       String?
+  lastSyncedAt    DateTime?
+  metadataJson    String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   tenant           Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -507,4 +511,29 @@ model WaitlistEntry {
   email     String   @unique
   interest  String   @default("Early access")
   createdAt DateTime @default(now())
+}
+
+model CustomerInteraction {
+  id            String    @id @default(cuid())
+  tenantId      String
+  userId        String
+  customerEmail String
+  customerName  String?
+  company       String?
+  channel       String    @default("email")
+  threadId      String?
+  subject       String?
+  summary       String
+  status        String    @default("open")
+  followUpDueAt DateTime?
+  tagsJson      String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, userId, status])
+  @@index([tenantId, userId, customerEmail])
+  @@index([tenantId, userId, threadId])
 }

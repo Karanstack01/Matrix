@@ -16,12 +16,14 @@ import {
   Mail,
   Menu,
   Mic2,
+  Moon,
   Play,
   Search,
   Send,
   Settings2,
   ShieldCheck,
   Sparkles,
+  Sun,
   Workflow,
   X,
   Zap,
@@ -177,6 +179,7 @@ const faqs = [
 export default function LandingPage() {
   const [scrolled, setScrolled] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [activeScenario, setActiveScenario] = useState<number | null>(0);
   const [previewInput, setPreviewInput] = useState("");
   const [customPrompt, setCustomPrompt] = useState("");
@@ -189,6 +192,33 @@ export default function LandingPage() {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const emailRef = useRef<HTMLInputElement>(null);
   const reducedMotion = useReducedMotion();
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("matrix-theme");
+      const initial =
+        saved === "light" || saved === "dark"
+          ? saved
+          : document.documentElement.dataset.theme === "light"
+            ? "light"
+            : "dark";
+      setTheme(initial);
+      document.documentElement.dataset.theme = initial;
+    } catch {
+      document.documentElement.dataset.theme = "dark";
+    }
+  }, []);
+
+  const toggleTheme = () => {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem("matrix-theme", next);
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
+  };
 
   useEffect(() => {
     const updateScrolled = () => setScrolled(window.scrollY > 20);
@@ -258,9 +288,10 @@ export default function LandingPage() {
       : scenarios[activeScenario]!;
 
   return (
-    <div className="bg-[#080c09] text-[#eef4ec]">
+    <div className="matrix-landing-root bg-[#080c09] text-[#eef4ec]">
       <header
-        className={`fixed inset-x-0 top-0 z-50 h-20 border-b transition-all duration-300 ${
+        data-scrolled={scrolled || mobileOpen ? "true" : "false"}
+        className={`matrix-landing-header fixed inset-x-0 top-0 z-50 h-20 border-b transition-all duration-300 ${
           scrolled || mobileOpen
             ? "border-[#e1f4dd]/10 bg-[#070c08]/85 backdrop-blur-xl"
             : "border-transparent"
@@ -281,22 +312,32 @@ export default function LandingPage() {
             ))}
           </nav>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+              title={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+              className="matrix-landing-theme-btn inline-flex h-9 items-center gap-1.5 rounded-md border border-[#e1f4dd]/25 bg-[#080f09]/60 px-3 text-xs font-bold text-[#e7f4df] transition hover:border-[#c6f879]"
+            >
+              {theme === "dark" ? <Sun size={14} className="text-[#c6f879]" /> : <Moon size={14} />}
+              <span className="hidden sm:inline">{theme === "dark" ? "Light" : "Dark"}</span>
+            </button>
             <Link
               href="/workspace"
               prefetch={true}
-              className="hidden items-center gap-2 rounded-md border border-[#c6f879]/45 bg-[#c6f879]/10 px-4 py-2 text-xs font-bold text-[#c6f879] transition hover:bg-[#c6f879] hover:text-[#0b140a] active:scale-[0.98] sm:inline-flex"
+              className="matrix-landing-primary-pill hidden items-center gap-2 rounded-md border border-[#c6f879]/45 bg-[#c6f879]/10 px-4 py-2 text-xs font-bold text-[#c6f879] transition hover:bg-[#c6f879] hover:text-[#0b140a] active:scale-[0.98] sm:inline-flex"
             >
               Open Workspace <ArrowUpRight size={15} />
             </Link>
             <button
               onClick={() => openAccess()}
-              className="hidden items-center gap-2 rounded-md border border-[#e1f4dd]/20 bg-[#080f09]/40 px-4 py-2 text-xs font-bold text-[#e7f4df] transition hover:border-[#c6f879] sm:inline-flex"
+              className="matrix-landing-secondary-btn hidden items-center gap-2 rounded-md border border-[#e1f4dd]/20 bg-[#080f09]/40 px-4 py-2 text-xs font-bold text-[#e7f4df] transition hover:border-[#c6f879] sm:inline-flex"
             >
               Early access
             </button>
             <button
-              className="inline-flex h-10 w-10 items-center justify-center rounded-md border border-[#e1f4dd]/25 text-[#edf5e8] md:hidden"
+              className="matrix-landing-mobile-trigger inline-flex h-10 w-10 items-center justify-center rounded-md border border-[#e1f4dd]/25 text-[#edf5e8] md:hidden"
               onClick={() => setMobileOpen((v) => !v)}
               aria-label="Toggle menu"
             >
@@ -306,7 +347,7 @@ export default function LandingPage() {
         </div>
 
         {mobileOpen && (
-          <div className="border-t border-[#e1f4dd]/10 bg-[#090f0a]/98 px-6 py-5 md:hidden">
+          <div className="matrix-landing-mobile-drawer border-t border-[#e1f4dd]/10 bg-[#090f0a]/98 px-6 py-5 md:hidden">
             <div className="flex flex-col gap-3">
               {navigation.map((item) => (
                 <a
@@ -318,9 +359,20 @@ export default function LandingPage() {
                   {item.label}
                 </a>
               ))}
+              <button
+                type="button"
+                onClick={() => toggleTheme()}
+                className="matrix-landing-theme-btn flex items-center justify-between rounded-md border border-[#e1f4dd]/20 bg-[#101712] px-4 py-2.5 text-sm font-bold text-[#e7f4df]"
+              >
+                <span>Appearance Theme</span>
+                <span className="inline-flex items-center gap-1.5 text-xs">
+                  {theme === "dark" ? <Sun size={14} className="text-[#c6f879]" /> : <Moon size={14} />}
+                  {theme === "dark" ? "Switch to Light" : "Switch to Dark"}
+                </span>
+              </button>
               <Link
                 href="/workspace"
-                className="mt-2 inline-flex items-center justify-center gap-2 rounded-md bg-[#c6f879] py-3 text-sm font-extrabold text-[#0b140a]"
+                className="matrix-landing-primary-pill mt-1 inline-flex items-center justify-center gap-2 rounded-md bg-[#c6f879] py-3 text-sm font-extrabold text-[#0b140a]"
               >
                 Open Workspace <ArrowUpRight size={16} />
               </Link>
@@ -331,14 +383,14 @@ export default function LandingPage() {
 
       <main>
         {/* Hero */}
-        <section className="relative isolate flex min-h-[92vh] items-center overflow-hidden bg-[#060a07] pt-24 pb-16">
+        <section className="matrix-hero-section relative isolate flex min-h-[92vh] items-center overflow-hidden bg-[#060a07] pt-24 pb-16">
           <div
             className="hero-breathe absolute -inset-2 -z-20 bg-cover bg-center opacity-80"
             style={{ backgroundImage: 'url("/images/matrix-hero.jpg")' }}
             aria-hidden="true"
           />
           <div
-            className="absolute inset-0 -z-10"
+            className="matrix-hero-scrim absolute inset-0 -z-10"
             style={{
               background:
                 "linear-gradient(90deg, rgba(5,9,6,0.95) 0%, rgba(5,9,6,0.82) 34%, rgba(5,9,6,0.45) 60%, rgba(5,9,6,0.12) 85%), linear-gradient(0deg, #080c09 0%, rgba(8,12,9,0) 24%)",
@@ -387,7 +439,7 @@ export default function LandingPage() {
         </section>
 
         {/* Tool familiarity */}
-        <section className="border-y border-[#e1f4dd]/10 bg-[#080c09] py-10">
+        <section className="matrix-landing-strip border-y border-[#e1f4dd]/10 bg-[#080c09] py-10">
           <div className="container-mx flex flex-col items-start justify-between gap-6 md:flex-row md:items-center">
             <p className="font-mono-label text-[10px] uppercase leading-relaxed tracking-[0.13em] text-[#87988a]">
               Built for multi-model &<br />everyday business workflows
@@ -844,7 +896,7 @@ export default function LandingPage() {
         </section>
       </main>
 
-      <footer className="border-t border-[#e1f4dd]/12 bg-[#080c09] py-14">
+      <footer className="matrix-landing-footer border-t border-[#e1f4dd]/12 bg-[#080c09] py-14">
         <div className="container-mx flex flex-wrap items-center justify-between gap-6">
           <div>
             <MatrixLogo href="/" />
@@ -869,7 +921,7 @@ export default function LandingPage() {
         onClick={(e) => {
           if (e.target === dialogRef.current) setModal(null);
         }}
-        className="m-auto w-[min(480px,calc(100%-32px))] rounded-2xl border border-[#3b513d] bg-[#121c15] p-8 text-[#edf5e9] backdrop:bg-black/75 backdrop:backdrop-blur-sm"
+        className="matrix-landing-dialog m-auto w-[min(480px,calc(100%-32px))] rounded-2xl border border-[#3b513d] bg-[#121c15] p-8 text-[#edf5e9] backdrop:bg-black/75 backdrop:backdrop-blur-sm"
       >
         <button
           onClick={() => setModal(null)}

@@ -5,6 +5,8 @@ import {
   requireApiAuth,
   withApiHandler,
 } from "@matrix/api/handlers";
+import { recordAuditLog } from "@matrix/observability/audit";
+import { redactString } from "@matrix/observability/logger";
 import type { ProviderId } from "@matrix/model-gateway/types";
 import type { SpecialistAgentId } from "@matrix/orchestrator/intent-classifier";
 import {
@@ -104,16 +106,24 @@ export const POST = withApiHandler(async (req, { requestId }) => {
           onEvent: send,
         });
       } catch (err) {
+        const problemStatement = redactString(
+          err instanceof Error ? err.message : "Unexpected streaming error occurred.",
+        ).slice(0, 400);
+        await recordAuditLog({
+          tenantId: auth.tenantId,
+          userId: auth.userId,
+          requestId,
+          action: "chat.stream_error",
+          resource: body.conversationId
+            ? `conversation:${body.conversationId}`
+            : "chat_stream",
+          outcome: "failure",
+          detail: { problemStatement, agentId: body.agentId },
+        });
         send({
           type: "error",
-          code:
-            err instanceof Error && "code" in err
-              ? String((err as { code: unknown }).code)
-              : "INTERNAL_ERROR",
-          message:
-            err instanceof Error
-              ? err.message
-              : "Unexpected streaming error occurred.",
+          code: "PROVIDER_UNAVAILABLE",
+          message: "MATRIX is currently unavailable. Please try again in 5–10 minutes.",
         });
       } finally {
         controller.close();

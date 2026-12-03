@@ -1,8 +1,8 @@
 import { decryptSecret } from "../config/crypto";
 import { getEnv } from "../config/env";
 import { getDb, type AuthContext } from "../database/client";
-import { recordModelUsage } from "../observability/audit";
-import { logEvent } from "../observability/logger";
+import { recordAuditLog, recordModelUsage } from "../observability/audit";
+import { logEvent, redactString } from "../observability/logger";
 import { MatrixError } from "../shared/errors";
 import { AnthropicAdapter } from "./adapters/anthropic";
 import { GeminiAdapter } from "./adapters/gemini";
@@ -181,22 +181,34 @@ export async function resolveConfiguredProvidersForUser(
   if (ctx) {
     const savedProviders = await getDb().modelProvider.findMany({
       where: { tenantId: ctx.tenantId, userId: ctx.userId },
-      include: { secrets: { take: 1, orderBy: { updatedAt: "desc" } } },
+      include: { secrets: { take: 5, orderBy: { updatedAt: "desc" } } },
     });
+
+    const envKeyMap: Partial<Record<ProviderId, string | undefined>> = {
+      openai: env.OPENAI_API_KEY,
+      gemini: env.GOOGLE_GEMINI_API_KEY,
+      anthropic: env.ANTHROPIC_API_KEY,
+      custom_openai: env.CUSTOM_LLM_API_KEY,
+      groq: env.GROQ_API_KEY,
+      mistral: env.MISTRAL_API_KEY,
+      deepseek: env.DEEPSEEK_API_KEY,
+    };
 
     for (const sp of savedProviders) {
       const pid = sp.providerId as ProviderId;
       if (pid === "mock") continue;
 
-      let apiKey: string | undefined;
-      const sec = sp.secrets[0];
-      if (sec) {
+      const candidateKeys: string[] = [];
+      for (const sec of sp.secrets) {
         try {
-          apiKey = decryptSecret({
+          const decrypted = decryptSecret({
             ciphertext: sec.ciphertext,
             iv: sec.iv,
             authTag: sec.authTag,
           });
+          if (decrypted && !candidateKeys.includes(decrypted)) {
+            candidateKeys.push(decrypted);
+          }
         } catch (err) {
           logEvent("error", "Failed to decrypt provider key", {
             providerId: pid,
@@ -205,21 +217,85 @@ export async function resolveConfiguredProvidersForUser(
         }
       }
 
-      if (!apiKey) {
-        // Check if existing env entry provides the key
-        const envKeyMap: Partial<Record<ProviderId, string | undefined>> = {
-          openai: env.OPENAI_API_KEY,
-          gemini: env.GOOGLE_GEMINI_API_KEY,
-          anthropic: env.ANTHROPIC_API_KEY,
-          custom_openai: env.CUSTOM_LLM_API_KEY,
-          groq: env.GROQ_API_KEY,
-          mistral: env.MISTRAL_API_KEY,
-          deepseek: env.DEEPSEEK_API_KEY,
-        };
-        apiKey = envKeyMap[pid];
+      const envBackupKey = envKeyMap[pid];
+      if (envBackupKey && !candidateKeys.includes(envBackupKey)) {
+        candidateKeys.push(envBackupKey);
       }
 
-      if (!apiKey) continue;
+      if (candidateKeys.length === 0) continue;
+
+      const buildWithFailoverKeys = (): ModelAdapter => {
+        const keyAdapters = candidateKeys.map((k) =>
+          buildAdapterFromCredentials({
+            providerId: pid,
+            apiKey: k,
+            baseUrl: sp.baseUrl ?? undefined,
+            defaultModel: sp.defaultModel,
+          }),
+        );
+        if (keyAdapters.length === 1) return keyAdapters[0]!;
+        return {
+          providerId: pid,
+          async generate(req) {
+            let lastErr: unknown;
+            for (const ad of keyAdapters) {
+              try {
+                return await ad.generate(req);
+              } catch (err) {
+                lastErr = err;
+                if (req.signal?.aborted) throw err;
+              }
+            }
+            throw lastErr;
+          },
+          async *stream(req) {
+            let lastErr: unknown;
+            for (const ad of keyAdapters) {
+              let yielded = false;
+              let gotText = false;
+              try {
+                if (!ad.stream) {
+                  const full = await ad.generate(req);
+                  if (full.text?.trim()) {
+                    yielded = true;
+                    gotText = true;
+                    yield { type: "delta", text: full.text };
+                  }
+                  if (gotText) {
+                    yield { type: "done", response: full };
+                    return;
+                  }
+                  continue;
+                }
+                for await (const chunk of ad.stream(req)) {
+                  if (chunk.type === "delta" && chunk.text) {
+                    yielded = true;
+                    gotText = true;
+                  } else if (chunk.type === "done" && chunk.response.text?.trim()) {
+                    gotText = true;
+                  }
+                  yield chunk;
+                }
+                if (gotText) return;
+              } catch (err) {
+                lastErr = err;
+                if (yielded || req.signal?.aborted) throw err;
+              }
+            }
+            if (lastErr) throw lastErr;
+          },
+          listModels() {
+            return keyAdapters[0]!.listModels();
+          },
+          async healthCheck() {
+            for (const ad of keyAdapters) {
+              const hc = await ad.healthCheck();
+              if (hc.ok) return hc;
+            }
+            return keyAdapters[0]!.healthCheck();
+          },
+        };
+      };
 
       let taskRouting: Partial<Record<string, string>> | undefined;
       if (sp.taskRoutingJson) {
@@ -246,12 +322,7 @@ export async function resolveConfiguredProvidersForUser(
 
       entries.set(pid, {
         providerId: pid,
-        adapter: buildAdapterFromCredentials({
-          providerId: pid,
-          apiKey,
-          baseUrl: sp.baseUrl ?? undefined,
-          defaultModel: sp.defaultModel,
-        }),
+        adapter: buildWithFailoverKeys(),
         defaultModel: sp.defaultModel,
         enabled: sp.enabled,
         allowFailover: sp.allowFailover,
@@ -284,29 +355,70 @@ async function recordPassiveProviderFailure(
   providerId: ProviderId,
   err: unknown,
 ): Promise<void> {
-  if (!ctx.auth || ctx.providersOverride || providerId === "mock") return;
+  if (!ctx.auth || providerId === "mock") return;
   if (err instanceof MatrixError && err.code === "TIMEOUT" && err.message.includes("cancelled")) {
     return;
   }
   const errCode =
     err instanceof MatrixError ? err.code : "PROVIDER_UNAVAILABLE";
-  const errMsg =
-    err instanceof Error ? err.message.slice(0, 220) : "Provider call failed";
+  const safeMsg = redactString(
+    err instanceof Error ? err.message : "Provider call failed",
+  ).slice(0, 260);
+  if (!ctx.providersOverride) {
+    try {
+      await getDb().modelProvider.updateMany({
+        where: {
+          tenantId: ctx.auth.tenantId,
+          userId: ctx.auth.userId,
+          providerId,
+        },
+        data: {
+          lastHealthStatus: errCode,
+          lastHealthMessage: safeMsg,
+          lastCheckedAt: new Date(),
+        },
+      });
+    } catch {
+      // Non-blocking passive status update
+    }
+  }
+  await recordAuditLog({
+    tenantId: ctx.auth.tenantId,
+    userId: ctx.auth.userId,
+    requestId: ctx.requestId,
+    action: "model.provider.error",
+    resource: `provider:${providerId}`,
+    outcome: "failure",
+    detail: {
+      providerId,
+      errorCode: errCode,
+      problemStatement: safeMsg,
+      taskType: ctx.taskType,
+    },
+  });
+}
+
+async function recordPassiveProviderSuccess(
+  ctx: GatewayExecutionContext,
+  providerId: ProviderId,
+): Promise<void> {
+  if (!ctx.auth || ctx.providersOverride || providerId === "mock") return;
   try {
     await getDb().modelProvider.updateMany({
       where: {
         tenantId: ctx.auth.tenantId,
         userId: ctx.auth.userId,
         providerId,
+        NOT: { lastHealthStatus: "ok" },
       },
       data: {
-        lastHealthStatus: errCode,
-        lastHealthMessage: errMsg,
+        lastHealthStatus: "ok",
+        lastHealthMessage: null,
         lastCheckedAt: new Date(),
       },
     });
   } catch {
-    // Non-blocking passive status update
+    // Non-blocking recovery health reset
   }
 }
 
@@ -314,6 +426,7 @@ export interface GatewayExecutionContext {
   auth?: AuthContext;
   requestId: string;
   taskType: string;
+  complexity?: "simple" | "moderate" | "complex";
   requiredCapabilities: ModelCapability[];
   preferredProviderId?: ProviderId;
   preferredModelId?: string;
@@ -353,6 +466,7 @@ export async function generateViaGateway(
 
   const routing = selectModelRoutes(providers, {
     taskType: ctx.taskType,
+    complexity: ctx.complexity,
     requiredCapabilities: ctx.requiredCapabilities,
     preferredProviderId: ctx.preferredProviderId,
     preferredModelId: ctx.preferredModelId,
@@ -392,6 +506,7 @@ export async function generateViaGateway(
       const latencyMs = Date.now() - start;
 
       if (ctx.auth) {
+        await recordPassiveProviderSuccess(ctx, candidate.providerId);
         await recordModelUsage({
           tenantId: ctx.auth.tenantId,
           userId: ctx.auth.userId,
@@ -427,6 +542,7 @@ export async function generateViaGateway(
         err instanceof MatrixError ? err.code : "PROVIDER_UNAVAILABLE";
 
       if (ctx.auth) {
+        await recordPassiveProviderSuccess(ctx, candidate.providerId);
         await recordModelUsage({
           tenantId: ctx.auth.tenantId,
           userId: ctx.auth.userId,
@@ -475,6 +591,7 @@ export async function* streamViaGateway(
 
   const routing = selectModelRoutes(providers, {
     taskType: ctx.taskType,
+    complexity: ctx.complexity,
     requiredCapabilities: ctx.requiredCapabilities,
     preferredProviderId: ctx.preferredProviderId,
     preferredModelId: ctx.preferredModelId,
@@ -564,6 +681,7 @@ export async function* streamViaGateway(
 
       const latencyMs = Date.now() - start;
       if (ctx.auth) {
+        await recordPassiveProviderSuccess(ctx, candidate.providerId);
         await recordModelUsage({
           tenantId: ctx.auth.tenantId,
           userId: ctx.auth.userId,
@@ -590,6 +708,7 @@ export async function* streamViaGateway(
       lastFailedMsg = err instanceof Error ? err.message : "Provider error";
       ctx.failedProviderIds?.add(candidate.providerId);
       if (ctx.auth) {
+        await recordPassiveProviderSuccess(ctx, candidate.providerId);
         await recordModelUsage({
           tenantId: ctx.auth.tenantId,
           userId: ctx.auth.userId,

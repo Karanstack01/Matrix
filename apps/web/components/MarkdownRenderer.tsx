@@ -34,11 +34,27 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   );
 }
 
+function normalizePlainMathNoise(line: string): string {
+  // Preserve inline code spans while cleaning accidental LLM LaTeX wraps like `$10\%$` -> `10%`
+  return line
+    .split(/(`[^`\n]+`)/g)
+    .map((segment, i) =>
+      i % 2 === 1
+        ? segment
+        : segment
+            .replace(/\$\s*([+-]?\d+(?:[.,]\d+)?)\s*\\%\s*\$/g, "$1%")
+            .replace(/\$\s*([+-]?\d+(?:[.,]\d+)?)\s*\$/g, "$1")
+            .replace(/\\%/g, "%"),
+    )
+    .join("");
+}
+
 /**
  * Single-pass inline markdown tokenizer (code, links, bold, italic, strikethrough).
  * Never injects raw HTML strings; emits strictly React elements with safe link protocols.
  */
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
+  const cleaned = normalizePlainMathNoise(text);
   const nodes: ReactNode[] = [];
   const tokenRegex =
     /`([^`\n]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)|\*\*([^*\n]+(?:\*(?!\*)[^*\n]*)*)\*\*|__([^_\n]+)__|~~([^~\n]+)~~|\*([^*\s][^*\n]*?[^*\s]|[^*\s])\*/g;
@@ -47,9 +63,9 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
   let match: RegExpExecArray | null;
   let idx = 0;
 
-  while ((match = tokenRegex.exec(text)) !== null) {
+  while ((match = tokenRegex.exec(cleaned)) !== null) {
     if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
+      nodes.push(cleaned.slice(lastIndex, match.index));
     }
 
     const key = `${keyPrefix}-${idx++}`;
@@ -98,8 +114,8 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     lastIndex = tokenRegex.lastIndex;
   }
 
-  if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
+  if (lastIndex < cleaned.length) {
+    nodes.push(cleaned.slice(lastIndex));
   }
   return nodes;
 }

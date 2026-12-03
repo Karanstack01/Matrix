@@ -7,12 +7,15 @@ import { recordAuditLog } from "../../observability/audit";
 import { MatrixError } from "../../shared/errors";
 import { resolveGoogleOAuthClient } from "../integrations/config";
 
+export const GOOGLE_PKCE_COOKIE_NAME = "matrix_google_pkce";
+
 export interface GoogleOAuthScopeDefinition {
   scope: string;
   id: string;
   label: string;
   service: "identity" | "gmail" | "calendar" | "drive";
   accessLevel: "read" | "draft" | "write";
+  scopeTier: "non_sensitive" | "sensitive" | "restricted";
   description: string;
   recommendedBaseline: boolean;
 }
@@ -24,8 +27,20 @@ export const GOOGLE_OAUTH_SCOPE_CATALOG: readonly GoogleOAuthScopeDefinition[] =
     label: "Account Identity (Email)",
     service: "identity",
     accessLevel: "read",
-    description: "Read the signed-in Google email address to label your connection.",
+    scopeTier: "non_sensitive",
+    description: "Read the signed-in Google email address and ID to identify your connection.",
     recommendedBaseline: true,
+  },
+  {
+    scope: "https://www.googleapis.com/auth/gmail.modify",
+    id: "gmail_modify",
+    label: "Gmail Full Access (Modify)",
+    service: "gmail",
+    accessLevel: "write",
+    scopeTier: "restricted",
+    description:
+      "Read, search, summarize threads, manage labels & read/unread state, draft, and send confirmation-approved emails.",
+    recommendedBaseline: false,
   },
   {
     scope: "https://www.googleapis.com/auth/gmail.readonly",
@@ -33,6 +48,7 @@ export const GOOGLE_OAUTH_SCOPE_CATALOG: readonly GoogleOAuthScopeDefinition[] =
     label: "Gmail Read-Only",
     service: "gmail",
     accessLevel: "read",
+    scopeTier: "restricted",
     description: "Search inbox threads and inspect authorized messages (quarantined as untrusted data).",
     recommendedBaseline: true,
   },
@@ -42,8 +58,29 @@ export const GOOGLE_OAUTH_SCOPE_CATALOG: readonly GoogleOAuthScopeDefinition[] =
     label: "Gmail Drafts & Send",
     service: "gmail",
     accessLevel: "write",
+    scopeTier: "sensitive",
     description: "Create unsent Gmail drafts and send confirmation-approved emails.",
     recommendedBaseline: false,
+  },
+  {
+    scope: "https://www.googleapis.com/auth/calendar.events",
+    id: "calendar_events",
+    label: "Google Calendar Events",
+    service: "calendar",
+    accessLevel: "write",
+    scopeTier: "sensitive",
+    description: "Read, create, update, reschedule, and cancel calendar events (writes require explicit approval).",
+    recommendedBaseline: false,
+  },
+  {
+    scope: "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+    id: "calendar_list_readonly",
+    label: "Google Calendar List",
+    service: "calendar",
+    accessLevel: "read",
+    scopeTier: "sensitive",
+    description: "List subscribed calendars and metadata read-only.",
+    recommendedBaseline: true,
   },
   {
     scope: "https://www.googleapis.com/auth/calendar.readonly",
@@ -51,25 +88,29 @@ export const GOOGLE_OAUTH_SCOPE_CATALOG: readonly GoogleOAuthScopeDefinition[] =
     label: "Google Calendar Read-Only",
     service: "calendar",
     accessLevel: "read",
+    scopeTier: "sensitive",
     description: "List upcoming events, detect overlaps, and compute open focus slots.",
     recommendedBaseline: true,
   },
   {
-    scope: "https://www.googleapis.com/auth/calendar.events",
-    id: "calendar_events",
-    label: "Google Calendar Events Write",
-    service: "calendar",
+    scope: "https://www.googleapis.com/auth/drive.file",
+    id: "drive_file",
+    label: "Google Drive App Files (drive.file)",
+    service: "drive",
     accessLevel: "write",
-    description: "Create/update primary calendar events only after explicit user approval.",
+    scopeTier: "non_sensitive",
+    description:
+      "Access, upload, create, and manage only Drive files opened or created by MATRIX (avoids Drive restricted-scope audit).",
     recommendedBaseline: false,
   },
   {
     scope: "https://www.googleapis.com/auth/drive.readonly",
     id: "drive_readonly",
-    label: "Google Drive Read-Only",
+    label: "Google Drive Full Read-Only (Restricted)",
     service: "drive",
     accessLevel: "read",
-    description: "Search and list authorized Google Drive documents read-only.",
+    scopeTier: "restricted",
+    description: "Search and read across existing Drive files read-only (requires restricted-scope CASA verification).",
     recommendedBaseline: false,
   },
 ] as const;
@@ -80,8 +121,186 @@ const DEFAULT_GOOGLE_SCOPES = GOOGLE_OAUTH_SCOPE_CATALOG.filter(
   (s) => s.recommendedBaseline,
 ).map((s) => s.scope);
 
-// In-memory short-lived PKCE verifier store keyed by signed state nonce
-const pkceStore = new Map<string, { codeVerifier: string; expiresAt: number }>();
+const SCOPE_IMPLICATIONS: Record<string, readonly string[]> = {
+  "https://www.googleapis.com/auth/gmail.modify": [
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.compose",
+  ],
+  "https://www.googleapis.com/auth/calendar.events": [
+    "https://www.googleapis.com/auth/calendar.readonly",
+  ],
+  "https://www.googleapis.com/auth/calendar.readonly": [
+    "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+  ],
+};
+
+export function satisfiesGoogleScope(
+  grantedScopes: Iterable<string>,
+  requiredScope: string,
+): boolean {
+  const granted = grantedScopes instanceof Set ? grantedScopes : new Set(grantedScopes);
+  if (granted.has(requiredScope)) return true;
+  for (const g of granted) {
+    const implied = SCOPE_IMPLICATIONS[g];
+    if (implied?.includes(requiredScope)) return true;
+  }
+  return false;
+}
+
+export interface GoogleServiceConnectionSummary {
+  gmail: {
+    status: "connected" | "read_only" | "write_only" | "disconnected" | "needs_reauth";
+    canRead: boolean;
+    canCompose: boolean;
+    canModify: boolean;
+  };
+  calendar: {
+    status: "connected" | "read_only" | "disconnected" | "needs_reauth";
+    canListCalendars: boolean;
+    canReadEvents: boolean;
+    canWriteEvents: boolean;
+  };
+  drive: {
+    status: "connected" | "read_only" | "app_files" | "disconnected" | "needs_reauth";
+    hasDriveFile: boolean;
+    hasDriveReadonly: boolean;
+  };
+}
+
+export function summarizeGoogleWorkspaceServices(
+  grantedScopes: Iterable<string>,
+  integrationStatus?: string | null,
+): GoogleServiceConnectionSummary {
+  const granted = grantedScopes instanceof Set ? grantedScopes : new Set(grantedScopes);
+  const isHealthy = integrationStatus === "connected";
+  const needsReauth =
+    integrationStatus === "expired" || integrationStatus === "error";
+
+  const gmailModify = granted.has("https://www.googleapis.com/auth/gmail.modify");
+  const gmailRead = satisfiesGoogleScope(
+    granted,
+    "https://www.googleapis.com/auth/gmail.readonly",
+  );
+  const gmailCompose = satisfiesGoogleScope(
+    granted,
+    "https://www.googleapis.com/auth/gmail.compose",
+  );
+
+  const calEvents = granted.has("https://www.googleapis.com/auth/calendar.events");
+  const calRead = satisfiesGoogleScope(
+    granted,
+    "https://www.googleapis.com/auth/calendar.readonly",
+  );
+  const calList = satisfiesGoogleScope(
+    granted,
+    "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+  );
+
+  const driveFile = granted.has("https://www.googleapis.com/auth/drive.file");
+  const driveReadonly = granted.has("https://www.googleapis.com/auth/drive.readonly");
+
+  const gmailStatus: GoogleServiceConnectionSummary["gmail"]["status"] = !isHealthy
+    ? needsReauth && (gmailRead || gmailCompose || gmailModify)
+      ? "needs_reauth"
+      : "disconnected"
+    : gmailModify || (gmailRead && gmailCompose)
+      ? "connected"
+      : gmailRead
+        ? "read_only"
+        : gmailCompose
+          ? "write_only"
+          : "disconnected";
+
+  const calendarStatus: GoogleServiceConnectionSummary["calendar"]["status"] = !isHealthy
+    ? needsReauth && (calRead || calEvents || calList)
+      ? "needs_reauth"
+      : "disconnected"
+    : calEvents
+      ? "connected"
+      : calRead || calList
+        ? "read_only"
+        : "disconnected";
+
+  const driveStatus: GoogleServiceConnectionSummary["drive"]["status"] = !isHealthy
+    ? needsReauth && (driveFile || driveReadonly)
+      ? "needs_reauth"
+      : "disconnected"
+    : driveFile && driveReadonly
+      ? "connected"
+      : driveFile
+        ? "app_files"
+        : driveReadonly
+          ? "read_only"
+          : "disconnected";
+
+  return {
+    gmail: {
+      status: gmailStatus,
+      canRead: isHealthy && gmailRead,
+      canCompose: isHealthy && gmailCompose,
+      canModify: isHealthy && gmailModify,
+    },
+    calendar: {
+      status: calendarStatus,
+      canListCalendars: isHealthy && calList,
+      canReadEvents: isHealthy && calRead,
+      canWriteEvents: isHealthy && calEvents,
+    },
+    drive: {
+      status: driveStatus,
+      hasDriveFile: isHealthy && driveFile,
+      hasDriveReadonly: isHealthy && driveReadonly,
+    },
+  };
+}
+
+// Short-lived in-memory fallback PKCE store for direct non-HTTP test invocations
+const pkceStore = new Map<string, { codeVerifier: string; userId: string; tenantId: string; expiresAt: number }>();
+
+function pruneExpiredPkceEntries() {
+  const now = Date.now();
+  for (const [k, v] of pkceStore.entries()) {
+    if (v.expiresAt <= now) pkceStore.delete(k);
+  }
+}
+
+export function sealPkceCookieValue(payload: {
+  nonce: string;
+  codeVerifier: string;
+  userId: string;
+  tenantId: string;
+  expiresAt: number;
+}): string {
+  const enc = encryptSecret(JSON.stringify(payload));
+  return Buffer.from(JSON.stringify(enc), "utf8").toString("base64url");
+}
+
+export function unsealPkceCookieValue(
+  cookieVal: string | undefined,
+): {
+  nonce: string;
+  codeVerifier: string;
+  userId: string;
+  tenantId: string;
+  expiresAt: number;
+} | null {
+  if (!cookieVal) return null;
+  try {
+    const parsedEnc = JSON.parse(
+      Buffer.from(cookieVal, "base64url").toString("utf8"),
+    ) as { ciphertext: string; iv: string; authTag: string };
+    const raw = decryptSecret(parsedEnc);
+    return JSON.parse(raw) as {
+      nonce: string;
+      codeVerifier: string;
+      userId: string;
+      tenantId: string;
+      expiresAt: number;
+    };
+  } catch {
+    return null;
+  }
+}
 
 export function buildSignedOAuthState(payload: {
   userId: string;
@@ -188,24 +407,38 @@ export async function initiateGoogleOAuth(
   ctx: AuthContext,
   requestedScopes?: string[],
   options?: { includeGrantedScopes?: boolean },
-): Promise<{ authUrl: string; state: string; scopes: string[] }> {
+): Promise<{ authUrl: string; state: string; scopes: string[]; sealedPkceCookie: string }> {
   const oauthClient = await resolveGoogleOAuthClient(ctx);
   if (!oauthClient.configured || !oauthClient.clientId || !oauthClient.clientSecret) {
     throw new MatrixError({
       code: "PROVIDER_UNAVAILABLE",
       message:
-        "Google OAuth credentials are not configured. Save your Google Cloud OAuth Client ID & Secret under Integrations or set GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET in .env.",
+        "Google OAuth credentials are not configured. Set GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET in the backend environment.",
       statusCode: 503,
     });
   }
 
   const scopes = validateRequestedGoogleScopes(requestedScopes);
 
+  pruneExpiredPkceEntries();
   const nonce = crypto.randomBytes(16).toString("hex");
   const { codeVerifier, codeChallenge } = generatePkcePair();
   const expiresAt = Date.now() + 10 * 60 * 1000;
 
-  pkceStore.set(nonce, { codeVerifier, expiresAt });
+  const pkcePayload = {
+    nonce,
+    codeVerifier,
+    userId: ctx.userId,
+    tenantId: ctx.tenantId,
+    expiresAt,
+  };
+  pkceStore.set(nonce, {
+    codeVerifier,
+    userId: ctx.userId,
+    tenantId: ctx.tenantId,
+    expiresAt,
+  });
+  const sealedPkceCookie = sealPkceCookieValue(pkcePayload);
 
   const state = buildSignedOAuthState({
     userId: ctx.userId,
@@ -220,7 +453,7 @@ export async function initiateGoogleOAuth(
   url.searchParams.set("response_type", "code");
   url.searchParams.set("scope", scopes.join(" "));
   url.searchParams.set("access_type", "offline");
-  url.searchParams.set("prompt", "consent");
+  url.searchParams.set("prompt", "select_account consent");
   url.searchParams.set(
     "include_granted_scopes",
     options?.includeGrantedScopes === false ? "false" : "true",
@@ -229,12 +462,13 @@ export async function initiateGoogleOAuth(
   url.searchParams.set("code_challenge_method", "S256");
   url.searchParams.set("state", state);
 
-  return { authUrl: url.toString(), state, scopes };
+  return { authUrl: url.toString(), state, scopes, sealedPkceCookie };
 }
 
 export async function handleGoogleOAuthCallback(params: {
   code: string;
   state: string;
+  sealedPkceCookie?: string;
   currentAuth?: AuthContext | null;
   requestId: string;
 }) {
@@ -261,7 +495,39 @@ export async function handleGoogleOAuthCallback(params: {
     });
   }
 
-  const pkceEntry = pkceStore.get(verifiedState.nonce);
+  const now = Date.now();
+  const cookiePkce = unsealPkceCookieValue(params.sealedPkceCookie);
+  const storePkce = pkceStore.get(verifiedState.nonce);
+
+  const isCookieValid = Boolean(
+    cookiePkce &&
+      cookiePkce.nonce === verifiedState.nonce &&
+      cookiePkce.userId === verifiedState.userId &&
+      cookiePkce.tenantId === verifiedState.tenantId &&
+      cookiePkce.expiresAt > now,
+  );
+  const isStoreValid = Boolean(
+    storePkce &&
+      storePkce.userId === verifiedState.userId &&
+      storePkce.tenantId === verifiedState.tenantId &&
+      storePkce.expiresAt > now,
+  );
+
+  const resolvedPkce =
+    params.sealedPkceCookie !== undefined
+      ? isCookieValid
+        ? cookiePkce
+        : null
+      : isStoreValid
+        ? storePkce
+        : null;
+
+  if (!resolvedPkce) {
+    throw new MatrixError({
+      code: "OAUTH_EXPIRED",
+      message: "OAuth PKCE session expired or could not be verified. Please click Connect Google Account again.",
+    });
+  }
   pkceStore.delete(verifiedState.nonce);
 
   const tokenBody = new URLSearchParams({
@@ -270,10 +536,8 @@ export async function handleGoogleOAuthCallback(params: {
     client_secret: oauthClient.clientSecret,
     redirect_uri: oauthClient.redirectUri,
     grant_type: "authorization_code",
+    code_verifier: resolvedPkce.codeVerifier,
   });
-  if (pkceEntry) {
-    tokenBody.set("code_verifier", pkceEntry.codeVerifier);
-  }
 
   const res = await fetchWithResilience(
     "https://oauth2.googleapis.com/token",
@@ -298,8 +562,9 @@ export async function handleGoogleOAuthCallback(params: {
     ? new Date(Date.now() + tokenData.expires_in * 1000)
     : null;
 
-  // Fetch verified account email if authorized
+  // Fetch verified account email & stable Google account ID
   let accountEmail: string | undefined;
+  let googleAccountId: string | undefined;
   try {
     const profileRes = await fetch(
       "https://www.googleapis.com/oauth2/v2/userinfo",
@@ -308,8 +573,9 @@ export async function handleGoogleOAuthCallback(params: {
       },
     );
     if (profileRes.ok) {
-      const profile = (await profileRes.json()) as { email?: string };
+      const profile = (await profileRes.json()) as { id?: string; email?: string };
       accountEmail = profile.email;
+      googleAccountId = profile.id;
     }
   } catch {
     // non-fatal if userinfo scope wasn't granted
@@ -329,14 +595,18 @@ export async function handleGoogleOAuthCallback(params: {
       userId: verifiedState.userId,
       provider: "google",
       accountEmail: accountEmail ?? null,
+      googleAccountId: googleAccountId ?? null,
       scopes,
       status: "connected",
+      lastError: null,
       lastSyncedAt: new Date(),
     },
     update: {
       accountEmail: accountEmail ?? null,
+      googleAccountId: googleAccountId ?? undefined,
       scopes,
       status: "connected",
+      lastError: null,
       lastSyncedAt: new Date(),
     },
   });
@@ -426,7 +696,7 @@ export async function getValidGoogleAccessToken(
   }
 
   const grantedScopes = cred.scopes.split(/\s+/).filter(Boolean);
-  if (requiredScope && !grantedScopes.includes(requiredScope)) {
+  if (requiredScope && !satisfiesGoogleScope(grantedScopes, requiredScope)) {
     throw new MatrixError({
       code: "MISSING_SCOPE",
       message: `Missing Google OAuth permission "${requiredScope}". Enable this permission and update Google OAuth under Integrations.`,
@@ -447,13 +717,15 @@ export async function getValidGoogleAccessToken(
 
   // Refresh expired token using encrypted refresh token
   if (!cred.refreshCiphertext || !cred.refreshIv || !cred.refreshTag) {
+    const msg =
+      "Google OAuth token expired and no refresh token is available. Reconnect Google.";
     await prisma.integration.update({
       where: { id: integration.id },
-      data: { status: "expired" },
+      data: { status: "expired", lastError: msg },
     });
     throw new MatrixError({
       code: "OAUTH_EXPIRED",
-      message: "Google OAuth token expired and no refresh token is available. Reconnect Google.",
+      message: msg,
     });
   }
 
@@ -508,25 +780,32 @@ export async function getValidGoogleAccessToken(
           : null,
       },
     });
-    if (refreshed.scope && refreshed.scope !== integration.scopes) {
-      await prisma.integration.update({
-        where: { id: integration.id },
-        data: { scopes: refreshed.scope, lastSyncedAt: new Date() },
-      });
-    }
+    await prisma.integration.update({
+      where: { id: integration.id },
+      data: {
+        status: "connected",
+        lastError: null,
+        lastSyncedAt: new Date(),
+        ...(refreshed.scope && refreshed.scope !== integration.scopes
+          ? { scopes: refreshed.scope }
+          : {}),
+      },
+    });
 
     return {
       accessToken: refreshed.access_token,
       scopes: nextScopes.split(/\s+/).filter(Boolean),
     };
   } catch {
+    const msg =
+      "Google OAuth refresh failed or consent was revoked. Please reconnect Google.";
     await prisma.integration.update({
       where: { id: integration.id },
-      data: { status: "expired" },
+      data: { status: "expired", lastError: msg },
     });
     throw new MatrixError({
       code: "OAUTH_EXPIRED",
-      message: "Google OAuth refresh failed or consent was revoked. Please reconnect Google.",
+      message: msg,
     });
   }
 }
@@ -601,6 +880,7 @@ export async function verifyGooglePermissions(
         scopes: scopeStr,
         accountEmail: data.email || integration.accountEmail,
         status: "connected",
+        lastError: null,
         lastSyncedAt: new Date(),
       },
     });
@@ -628,16 +908,17 @@ export async function verifyGooglePermissions(
       message: `Verified live with Google (${liveScopes.length} granted scopes).`,
     };
   } catch {
+    const errMsg =
+      "Google rejected or revoked the active token during live permission inspection. Please reconnect Google.";
     await prisma.integration.update({
       where: { id: integration.id },
-      data: { status: "expired" },
+      data: { status: "expired", lastError: errMsg },
     });
     return {
       connected: false,
       verifiedWithGoogle: false,
       grantedScopes: [],
-      message:
-        "Google rejected or revoked the active token during live permission inspection. Please reconnect Google.",
+      message: errMsg,
     };
   }
 }
@@ -683,7 +964,13 @@ export async function disconnectGoogleIntegration(
 
   await prisma.integration.update({
     where: { id: integration.id },
-    data: { status: "disconnected", scopes: "", accountEmail: null },
+    data: {
+      status: "disconnected",
+      scopes: "",
+      accountEmail: null,
+      googleAccountId: null,
+      lastError: null,
+    },
   });
 
   await recordAuditLog({

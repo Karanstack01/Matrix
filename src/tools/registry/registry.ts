@@ -17,18 +17,42 @@ import {
 import { MatrixError } from "../../shared/errors";
 import { summarizeTabularData, AnalyticsDatasetSchema } from "../analytics/summarizer";
 import {
+  cancelConfirmedCalendarEvent,
   createConfirmedCalendarEvent,
   findAvailableSlots,
   listCalendarEvents,
+  listUserCalendars,
+  updateConfirmedCalendarEvent,
 } from "../calendar/client";
 import { searchUserFileChunks } from "../files/processor";
 import {
   createGmailDraft,
+  createGmailLabel,
+  listGmailLabels,
+  markGmailThreadReadStatus,
+  modifyGmailThreadLabels,
   readGmailThread,
   searchGmailThreads,
   sendConfirmedGmailMessage,
 } from "../gmail/client";
-import { readGoogleDriveFile, searchGoogleDriveFiles } from "../drive/client";
+import {
+  CustomerInteractionInputSchema,
+  listCustomerInteractions,
+  saveCustomerInteraction,
+} from "../crm/service";
+import {
+  createGoogleDriveFile,
+  deleteGoogleDriveFile,
+  getGoogleDriveFileInfo,
+  readGoogleDriveFile,
+  searchGoogleDriveFiles,
+  updateGoogleDriveFile,
+} from "../drive/client";
+import { getUserJob, listUserJobs, runTrackedJob } from "../../jobs/queue";
+import {
+  runAutomationWorkflow,
+  WorkflowRunSchema,
+} from "../integrations/google-sync";
 import { geocodeLocation, getCurrentWeather } from "../location/services";
 import { authorizeAndExecuteTool } from "../permissions/gateway";
 import type { MatrixTool, ToolContext } from "./types";
@@ -43,6 +67,7 @@ function defineTool<TSchema extends z.ZodTypeAny, TOutput>(tool: {
   inputSchema: TSchema;
   jsonParametersSchema: Record<string, unknown>;
   requiredScopes: string[];
+  requiredAnyScopes?: string[];
   buildPreview?: (input: z.infer<TSchema>) => ReturnType<NonNullable<ErasedMatrixTool["buildPreview"]>>;
   execute: (input: z.infer<TSchema>, context: ToolContext) => Promise<TOutput>;
 }): ErasedMatrixTool {
@@ -53,6 +78,7 @@ function defineTool<TSchema extends z.ZodTypeAny, TOutput>(tool: {
     inputSchema: tool.inputSchema as z.ZodType<unknown, z.ZodTypeDef, unknown>,
     jsonParametersSchema: tool.jsonParametersSchema,
     requiredScopes: tool.requiredScopes,
+    requiredAnyScopes: tool.requiredAnyScopes,
     buildPreview: tool.buildPreview
       ? (input: unknown) => tool.buildPreview!(input as z.infer<TSchema>)
       : undefined,
@@ -127,6 +153,126 @@ const toolsList: ErasedMatrixTool[] = [
     execute: async (input, ctx) => readGmailThread(ctx.auth, input.threadId),
   }),
   defineTool({
+    name: "gmail_labels_list",
+    description: "List Gmail system and user labels for the connected account.",
+    risk: "read",
+    inputSchema: z.object({}),
+    jsonParametersSchema: { type: "object", properties: {} },
+    requiredScopes: ["https://www.googleapis.com/auth/gmail.readonly"],
+    execute: async (_input, ctx) => listGmailLabels(ctx.auth),
+  }),
+  defineTool({
+    name: "gmail_manage_labels",
+    description: "Create a Gmail label or add/remove labels on a specific Gmail thread.",
+    risk: "draft",
+    inputSchema: z
+      .object({
+        threadId: z.string().min(1).optional(),
+        addLabelIds: z.array(z.string().min(1)).optional(),
+        removeLabelIds: z.array(z.string().min(1)).optional(),
+        createLabelName: z.string().min(1).max(60).optional(),
+      })
+      .refine(
+        (d) =>
+          Boolean(d.createLabelName) ||
+          (Boolean(d.threadId) &&
+            (Boolean(d.addLabelIds?.length) || Boolean(d.removeLabelIds?.length))),
+        {
+          message: "Provide createLabelName or threadId with addLabelIds/removeLabelIds.",
+        },
+      ),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        threadId: { type: "string" },
+        addLabelIds: { type: "array", items: { type: "string" } },
+        removeLabelIds: { type: "array", items: { type: "string" } },
+        createLabelName: { type: "string" },
+      },
+    },
+    requiredScopes: ["https://www.googleapis.com/auth/gmail.modify"],
+    execute: async (input, ctx) => {
+      if (input.createLabelName) {
+        return createGmailLabel(ctx.auth, { name: input.createLabelName });
+      }
+      return modifyGmailThreadLabels(ctx.auth, {
+        threadId: input.threadId!,
+        addLabelIds: input.addLabelIds,
+        removeLabelIds: input.removeLabelIds,
+      });
+    },
+  }),
+  defineTool({
+    name: "gmail_mark_read_unread",
+    description: "Mark a Gmail conversation thread as read or unread.",
+    risk: "draft",
+    inputSchema: z.object({
+      threadId: z.string().min(1),
+      read: z.boolean(),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        threadId: { type: "string" },
+        read: { type: "boolean" },
+      },
+      required: ["threadId", "read"],
+    },
+    requiredScopes: ["https://www.googleapis.com/auth/gmail.modify"],
+    execute: async (input, ctx) => markGmailThreadReadStatus(ctx.auth, input),
+  }),
+  defineTool({
+    name: "crm_interactions_list",
+    description: "List tenant-isolated CRM customer interactions, linked Gmail threads, and follow-up statuses.",
+    risk: "read",
+    inputSchema: z.object({
+      customerEmail: z.string().optional(),
+      status: z.enum(["open", "waiting_reply", "follow_up_due", "resolved"]).optional(),
+      threadId: z.string().optional(),
+      q: z.string().optional(),
+      limit: z.number().int().min(1).max(100).default(25),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        customerEmail: { type: "string" },
+        status: { type: "string" },
+        threadId: { type: "string" },
+        q: { type: "string" },
+        limit: { type: "integer" },
+      },
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => ({
+      interactions: await listCustomerInteractions(ctx.auth, input),
+    }),
+  }),
+  defineTool({
+    name: "crm_interaction_save",
+    description: "Create or update a CRM customer interaction and follow-up record.",
+    risk: "draft",
+    inputSchema: CustomerInteractionInputSchema,
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        customerEmail: { type: "string" },
+        customerName: { type: "string" },
+        company: { type: "string" },
+        channel: { type: "string" },
+        threadId: { type: "string" },
+        subject: { type: "string" },
+        summary: { type: "string" },
+        status: { type: "string" },
+        followUpDueAt: { type: "string" },
+      },
+      required: ["customerEmail", "summary"],
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => ({
+      interaction: await saveCustomerInteraction(ctx.auth, ctx.requestId, input),
+    }),
+  }),
+  defineTool({
     name: "gmail_draft",
     description: "Create an unsent email draft in Gmail.",
     risk: "draft",
@@ -183,13 +329,27 @@ const toolsList: ErasedMatrixTool[] = [
     execute: async (input, ctx) => sendConfirmedGmailMessage(ctx.auth, input),
   }),
   defineTool({
+    name: "calendar_calendars_list",
+    description: "List subscribed Google Calendars for the authenticated user.",
+    risk: "read",
+    inputSchema: z.object({}),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {},
+    },
+    requiredScopes: ["https://www.googleapis.com/auth/calendar.calendarlist.readonly"],
+    execute: async (_input, ctx) => listUserCalendars(ctx.auth),
+  }),
+  defineTool({
     name: "calendar_list",
-    description: "List Google Calendar events and detect overlaps/missing agendas.",
+    description: "List or search Google Calendar events and detect overlaps/missing agendas.",
     risk: "read",
     inputSchema: z.object({
       timeMin: z.string().min(1),
       timeMax: z.string().min(1),
       calendarId: z.string().optional(),
+      calendarIds: z.array(z.string().min(1)).max(10).optional(),
+      q: z.string().max(200).optional(),
     }),
     jsonParametersSchema: {
       type: "object",
@@ -197,6 +357,8 @@ const toolsList: ErasedMatrixTool[] = [
         timeMin: { type: "string" },
         timeMax: { type: "string" },
         calendarId: { type: "string" },
+        calendarIds: { type: "array", items: { type: "string" } },
+        q: { type: "string" },
       },
       required: ["timeMin", "timeMax"],
     },
@@ -205,11 +367,13 @@ const toolsList: ErasedMatrixTool[] = [
   }),
   defineTool({
     name: "calendar_availability",
-    description: "Suggest available meeting slots between timeMin and timeMax.",
+    description: "Suggest available meeting slots between timeMin and timeMax across one or more calendars.",
     risk: "read",
     inputSchema: z.object({
       timeMin: z.string().min(1),
       timeMax: z.string().min(1),
+      calendarId: z.string().optional(),
+      calendarIds: z.array(z.string().min(1)).max(10).optional(),
       durationMinutes: z.number().int().min(15).max(240).default(30),
     }),
     jsonParametersSchema: {
@@ -217,6 +381,8 @@ const toolsList: ErasedMatrixTool[] = [
       properties: {
         timeMin: { type: "string" },
         timeMax: { type: "string" },
+        calendarId: { type: "string" },
+        calendarIds: { type: "array", items: { type: "string" } },
         durationMinutes: { type: "integer" },
       },
       required: ["timeMin", "timeMax"],
@@ -226,6 +392,8 @@ const toolsList: ErasedMatrixTool[] = [
       const cal = await listCalendarEvents(ctx.auth, input);
       return {
         timeZone: cal.timeZone,
+        calendarIds: cal.calendarIds,
+        overlaps: cal.overlaps,
         slots: findAvailableSlots(
           cal.events,
           input.timeMin,
@@ -237,15 +405,27 @@ const toolsList: ErasedMatrixTool[] = [
   }),
   defineTool({
     name: "calendar_create",
-    description: "Create a Google Calendar event (ALWAYS requires explicit confirmation).",
+    description: "Create a Google Calendar event with optional attendees and reminders (ALWAYS requires explicit confirmation).",
     risk: "write",
     inputSchema: z.object({
       summary: z.string().min(1),
       startIso: z.string().min(1),
       endIso: z.string().min(1),
       timeZone: z.string().default("UTC"),
+      calendarId: z.string().optional(),
       description: z.string().optional(),
+      location: z.string().optional(),
       attendees: z.array(z.string().email()).optional(),
+      reminders: z
+        .array(
+          z.object({
+            method: z.enum(["email", "popup"]),
+            minutes: z.number().int().min(0).max(40320),
+          }),
+        )
+        .max(5)
+        .optional(),
+      sendUpdates: z.enum(["all", "externalOnly", "none"]).optional(),
     }),
     jsonParametersSchema: {
       type: "object",
@@ -254,8 +434,21 @@ const toolsList: ErasedMatrixTool[] = [
         startIso: { type: "string" },
         endIso: { type: "string" },
         timeZone: { type: "string" },
+        calendarId: { type: "string" },
         description: { type: "string" },
+        location: { type: "string" },
         attendees: { type: "array", items: { type: "string" } },
+        reminders: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              method: { type: "string" },
+              minutes: { type: "integer" },
+            },
+          },
+        },
+        sendUpdates: { type: "string" },
       },
       required: ["summary", "startIso", "endIso"],
     },
@@ -263,16 +456,146 @@ const toolsList: ErasedMatrixTool[] = [
     buildPreview: (input) => ({
       title: `Create calendar event: ${input.summary}`,
       summary: `${input.startIso} to ${input.endIso} (${input.timeZone})`,
-      target: input.summary,
+      target: `${input.calendarId || "primary"}: ${input.summary}`,
       consequences: [
-        "Creates an event on your primary Google Calendar.",
+        `Creates an event on calendar "${input.calendarId || "primary"}".`,
         ...(input.attendees?.length
           ? [`Invitations may be sent to: ${input.attendees.join(", ")}`]
+          : []),
+        ...(input.reminders?.length
+          ? [
+              `Configures custom reminders: ${input.reminders
+                .map((r) => `${r.minutes}m ${r.method}`)
+                .join(", ")}`,
+            ]
           : []),
       ],
       payload: input,
     }),
     execute: async (input, ctx) => createConfirmedCalendarEvent(ctx.auth, input),
+  }),
+  defineTool({
+    name: "calendar_update",
+    description: "Update, reschedule, or modify attendees/reminders on an existing Google Calendar event (ALWAYS requires explicit confirmation).",
+    risk: "write",
+    inputSchema: z
+      .object({
+        eventId: z.string().min(1),
+        calendarId: z.string().optional(),
+        summary: z.string().min(1).optional(),
+        startIso: z.string().min(1).optional(),
+        endIso: z.string().min(1).optional(),
+        timeZone: z.string().default("UTC"),
+        description: z.string().optional(),
+        location: z.string().optional(),
+        attendees: z.array(z.string().email()).optional(),
+        reminders: z
+          .array(
+            z.object({
+              method: z.enum(["email", "popup"]),
+              minutes: z.number().int().min(0).max(40320),
+            }),
+          )
+          .max(5)
+          .optional(),
+        sendUpdates: z.enum(["all", "externalOnly", "none"]).optional(),
+      })
+      .refine(
+        (d) =>
+          Boolean(
+            d.summary ||
+              d.startIso ||
+              d.endIso ||
+              d.description !== undefined ||
+              d.location !== undefined ||
+              d.attendees ||
+              d.reminders,
+          ),
+        { message: "Specify at least one calendar field to update." },
+      ),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        eventId: { type: "string" },
+        calendarId: { type: "string" },
+        summary: { type: "string" },
+        startIso: { type: "string" },
+        endIso: { type: "string" },
+        timeZone: { type: "string" },
+        description: { type: "string" },
+        location: { type: "string" },
+        attendees: { type: "array", items: { type: "string" } },
+        reminders: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              method: { type: "string" },
+              minutes: { type: "integer" },
+            },
+          },
+        },
+        sendUpdates: { type: "string" },
+      },
+      required: ["eventId"],
+    },
+    requiredScopes: ["https://www.googleapis.com/auth/calendar.events"],
+    buildPreview: (input) => ({
+      title: `Update calendar event${input.summary ? `: ${input.summary}` : ` (${input.eventId})`}`,
+      summary:
+        input.startIso && input.endIso
+          ? `Reschedule to ${input.startIso} → ${input.endIso} (${input.timeZone})`
+          : `Modify event ${input.eventId} on ${input.calendarId || "primary"}`,
+      target: input.eventId,
+      consequences: [
+        `Updates event "${input.eventId}" on Google Calendar "${input.calendarId || "primary"}".`,
+        ...(input.attendees?.length
+          ? [`Updates attendees: ${input.attendees.join(", ")}`]
+          : []),
+        ...(input.reminders?.length
+          ? [
+              `Sets reminders: ${input.reminders
+                .map((r) => `${r.minutes}m ${r.method}`)
+                .join(", ")}`,
+            ]
+          : []),
+      ],
+      payload: input,
+    }),
+    execute: async (input, ctx) => updateConfirmedCalendarEvent(ctx.auth, input),
+  }),
+  defineTool({
+    name: "calendar_cancel",
+    description: "Cancel/delete a Google Calendar event (ALWAYS requires explicit confirmation).",
+    risk: "destructive",
+    inputSchema: z.object({
+      eventId: z.string().min(1),
+      calendarId: z.string().optional(),
+      sendUpdates: z.enum(["all", "externalOnly", "none"]).optional(),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        eventId: { type: "string" },
+        calendarId: { type: "string" },
+        sendUpdates: { type: "string" },
+      },
+      required: ["eventId"],
+    },
+    requiredScopes: ["https://www.googleapis.com/auth/calendar.events"],
+    buildPreview: (input) => ({
+      title: `Cancel calendar event: ${input.eventId}`,
+      summary: `Delete event ${input.eventId} from calendar "${input.calendarId || "primary"}"`,
+      target: input.eventId,
+      consequences: [
+        `Permanently removes event "${input.eventId}" from Google Calendar "${input.calendarId || "primary"}".`,
+        input.sendUpdates === "none"
+          ? "No attendee cancellation notifications will be sent."
+          : "Attendees may receive cancellation notices.",
+      ],
+      payload: input,
+    }),
+    execute: async (input, ctx) => cancelConfirmedCalendarEvent(ctx.auth, input),
   }),
   defineTool({
     name: "files_search",
@@ -424,7 +747,7 @@ const toolsList: ErasedMatrixTool[] = [
   }),
   defineTool({
     name: "drive_search",
-    description: "Search the authenticated user's authorized Google Drive files read-only.",
+    description: "Search permitted Google Drive files read-only (works with drive.file app-permitted scope or broader drive.readonly).",
     risk: "read",
     inputSchema: z.object({
       query: z.string().default(""),
@@ -437,26 +760,129 @@ const toolsList: ErasedMatrixTool[] = [
         maxResults: { type: "integer" },
       },
     },
-    requiredScopes: ["https://www.googleapis.com/auth/drive.readonly"],
+    requiredScopes: [],
+    requiredAnyScopes: [
+      "https://www.googleapis.com/auth/drive.file",
+      "https://www.googleapis.com/auth/drive.readonly",
+    ],
     execute: async (input, ctx) =>
       searchGoogleDriveFiles(ctx.auth, input.query, input.maxResults),
   }),
   defineTool({
     name: "drive_read_file",
-    description: "Read the text content of an authorized Google Drive document, sheet, or text file read-only.",
+    description: "Read metadata or extracted text content of a permitted Google Drive document, sheet, or text file.",
     risk: "read",
     inputSchema: z.object({
       fileId: z.string().min(1),
+      infoOnly: z.boolean().optional(),
     }),
     jsonParametersSchema: {
       type: "object",
       properties: {
         fileId: { type: "string" },
+        infoOnly: { type: "boolean" },
       },
       required: ["fileId"],
     },
-    requiredScopes: ["https://www.googleapis.com/auth/drive.readonly"],
-    execute: async (input, ctx) => readGoogleDriveFile(ctx.auth, input.fileId),
+    requiredScopes: [],
+    requiredAnyScopes: [
+      "https://www.googleapis.com/auth/drive.file",
+      "https://www.googleapis.com/auth/drive.readonly",
+    ],
+    execute: async (input, ctx) =>
+      input.infoOnly
+        ? getGoogleDriveFileInfo(ctx.auth, input.fileId)
+        : readGoogleDriveFile(ctx.auth, input.fileId),
+  }),
+  defineTool({
+    name: "drive_create_file",
+    description: "Create a new Google Doc, folder, or text/markdown/CSV file inside permitted Google Drive (drive.file).",
+    risk: "draft",
+    inputSchema: z.object({
+      name: z.string().min(1).max(200),
+      mimeType: z.string().default("text/plain"),
+      content: z.string().max(100000).optional(),
+      description: z.string().max(500).optional(),
+      parentId: z.string().optional(),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string" },
+        mimeType: { type: "string" },
+        content: { type: "string" },
+        description: { type: "string" },
+        parentId: { type: "string" },
+      },
+      required: ["name"],
+    },
+    requiredScopes: ["https://www.googleapis.com/auth/drive.file"],
+    execute: async (input, ctx) => createGoogleDriveFile(ctx.auth, input),
+  }),
+  defineTool({
+    name: "drive_update_file",
+    description: "Rename, update description, or update plain-text content of an app-permitted Google Drive file.",
+    risk: "draft",
+    inputSchema: z
+      .object({
+        fileId: z.string().min(1),
+        name: z.string().min(1).max(200).optional(),
+        description: z.string().max(500).optional(),
+        contentText: z.string().max(100000).optional(),
+        mimeType: z.string().optional(),
+      })
+      .refine(
+        (d) =>
+          Boolean(
+            d.name !== undefined ||
+              d.description !== undefined ||
+              d.contentText !== undefined,
+          ),
+        { message: "Provide name, description, or contentText to update." },
+      ),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        fileId: { type: "string" },
+        name: { type: "string" },
+        description: { type: "string" },
+        contentText: { type: "string" },
+        mimeType: { type: "string" },
+      },
+      required: ["fileId"],
+    },
+    requiredScopes: ["https://www.googleapis.com/auth/drive.file"],
+    execute: async (input, ctx) => updateGoogleDriveFile(ctx.auth, input),
+  }),
+  defineTool({
+    name: "drive_delete_file",
+    description: "Trash or permanently delete a permitted Google Drive file (ALWAYS requires explicit confirmation).",
+    risk: "destructive",
+    inputSchema: z.object({
+      fileId: z.string().min(1),
+      permanent: z.boolean().default(false),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        fileId: { type: "string" },
+        permanent: { type: "boolean" },
+      },
+      required: ["fileId"],
+    },
+    requiredScopes: ["https://www.googleapis.com/auth/drive.file"],
+    buildPreview: (input) => ({
+      title: `${input.permanent ? "Permanently delete" : "Move to Trash"} Google Drive file`,
+      summary: `${input.permanent ? "Permanently deletes" : "Moves to Trash"} Drive file ID "${input.fileId}"`,
+      target: input.fileId,
+      consequences: [
+        input.permanent
+          ? `Permanently deletes Google Drive file ${input.fileId} (cannot be undone).`
+          : `Moves Google Drive file ${input.fileId} into Google Drive Trash.`,
+      ],
+      payload: input,
+    }),
+    execute: async (input, ctx) => deleteGoogleDriveFile(ctx.auth, input),
   }),
   defineTool({
     name: "location_geocode",
@@ -518,6 +944,71 @@ const toolsList: ErasedMatrixTool[] = [
     },
     requiredScopes: [],
     execute: async (input) => summarizeTabularData(input),
+  }),
+  defineTool({
+    name: "workflow_run",
+    description:
+      "Execute a tracked MATRIX automation workflow (google_workspace_sync, crm_follow_up_sweep, or daily_executive_brief) and persist Job progress/output.",
+    risk: "draft",
+    inputSchema: WorkflowRunSchema,
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        workflow: {
+          type: "string",
+          enum: ["google_workspace_sync", "crm_follow_up_sweep", "daily_executive_brief"],
+        },
+        background: { type: "boolean" },
+        customerEmail: { type: "string" },
+      },
+      required: ["workflow"],
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => {
+      const { task, output } = await runTrackedJob(
+        ctx.auth,
+        input.workflow,
+        { customerEmail: input.customerEmail },
+        async () => runAutomationWorkflow(ctx.auth, ctx.requestId, input),
+      );
+      return {
+        jobId: task.id,
+        status: task.status,
+        workflow: input.workflow,
+        ...output,
+      };
+    },
+  }),
+  defineTool({
+    name: "workflow_status",
+    description: "Check recent automation job history or inspect the status and output of a specific background task by jobId.",
+    risk: "read",
+    inputSchema: z.object({
+      jobId: z.string().min(1).optional(),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        jobId: { type: "string" },
+      },
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => {
+      if (input.jobId) {
+        return { job: await getUserJob(ctx.auth, input.jobId) };
+      }
+      const jobs = await listUserJobs(ctx.auth);
+      return {
+        tasks: jobs.slice(0, 15).map((j) => ({
+          id: j.id,
+          type: j.type,
+          status: j.status,
+          progress: j.progress,
+          error: j.error,
+          createdAt: j.createdAt,
+        })),
+      };
+    },
   }),
 ];
 

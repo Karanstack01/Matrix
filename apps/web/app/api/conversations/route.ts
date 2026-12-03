@@ -21,7 +21,15 @@ export const GET = withApiHandler(async (req) => {
     where: {
       tenantId: auth.tenantId,
       userId: auth.userId,
-      ...(query ? { title: { contains: query } } : {}),
+      ...(query
+        ? {
+            OR: [
+              { title: { contains: query } },
+              { activeAgent: { contains: query } },
+              { messages: { some: { content: { contains: query } } } },
+            ],
+          }
+        : {}),
     },
     orderBy: { updatedAt: "desc" },
     take: 50,

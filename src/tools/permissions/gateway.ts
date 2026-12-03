@@ -2,6 +2,7 @@ import { assertTenantOwnership, getDb } from "../../database/client";
 import { recordAuditLog } from "../../observability/audit";
 import { MatrixError } from "../../shared/errors";
 import type { MatrixTool, ToolContext, ToolRisk } from "../registry/types";
+import { satisfiesGoogleScope } from "../gmail/oauth";
 import { createPendingApproval } from "./approvals";
 
 const DEFAULT_POLICY_BY_RISK: Record<ToolRisk, "allow" | "ask"> = {
@@ -171,7 +172,8 @@ export async function authorizeAndExecuteTool<TInput, TOutput>(
   }
 
   // Enforce required external OAuth scopes on the server before execution
-  if (tool.requiredScopes.length > 0) {
+  const anyScopes = tool.requiredAnyScopes ?? [];
+  if (tool.requiredScopes.length > 0 || anyScopes.length > 0) {
     const googleIntegration = await prisma.integration.findUnique({
       where: {
         tenantId_userId_provider: {
@@ -191,11 +193,15 @@ export async function authorizeAndExecuteTool<TInput, TOutput>(
         action: "tool.scope_denied",
         resource: `tool:${tool.name}`,
         outcome: "blocked",
-        detail: { reason: "google_not_connected", requiredScopes: tool.requiredScopes },
+        detail: {
+          reason: "google_not_connected",
+          requiredScopes: tool.requiredScopes,
+          requiredAnyScopes: anyScopes,
+        },
       });
       throw new MatrixError({
         code: "OAUTH_EXPIRED",
-        message: `Google account must be connected with scope(s) [${tool.requiredScopes.join(", ")}] to run "${tool.name}".`,
+        message: `Google account must be connected with scope(s) [${[...tool.requiredScopes, ...anyScopes].join(", ")}] to run "${tool.name}".`,
       });
     }
 
@@ -205,7 +211,12 @@ export async function authorizeAndExecuteTool<TInput, TOutput>(
         .map((s) => s.trim())
         .filter(Boolean),
     );
-    const missing = tool.requiredScopes.filter((s) => !grantedSet.has(s));
+    const missingAll = tool.requiredScopes.filter((s) => !satisfiesGoogleScope(grantedSet, s));
+    const missingAny =
+      anyScopes.length > 0 && !anyScopes.some((s) => satisfiesGoogleScope(grantedSet, s))
+        ? anyScopes
+        : [];
+    const missing = missingAll.length > 0 ? missingAll : missingAny;
     if (missing.length > 0) {
       await recordAuditLog({
         tenantId: context.auth.tenantId,
@@ -218,7 +229,7 @@ export async function authorizeAndExecuteTool<TInput, TOutput>(
       });
       throw new MatrixError({
         code: "MISSING_SCOPE",
-        message: `Missing Google OAuth permission [${missing.join(", ")}] for tool "${tool.name}". Update permissions under Integrations.`,
+        message: `Missing Google OAuth permission [${missing.join(missingAll.length > 0 ? ", " : " or ")}] for tool "${tool.name}". Update permissions under Integrations.`,
         details: { missingScopes: missing },
       });
     }
