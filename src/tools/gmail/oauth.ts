@@ -142,6 +142,15 @@ const DEFAULT_GOOGLE_SCOPES = GOOGLE_OAUTH_SCOPE_CATALOG.filter(
   (s) => s.recommendedBaseline,
 ).map((s) => s.scope);
 
+export const WORKSPACE_DEFAULT_GOOGLE_SCOPES: string[] = [
+  "https://www.googleapis.com/auth/userinfo.email",
+  "https://www.googleapis.com/auth/gmail.modify",
+  "https://www.googleapis.com/auth/calendar.events",
+  "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+  "https://www.googleapis.com/auth/drive.file",
+  "https://www.googleapis.com/auth/spreadsheets",
+];
+
 const SCOPE_IMPLICATIONS: Record<string, readonly string[]> = {
   "https://www.googleapis.com/auth/gmail.modify": [
     "https://www.googleapis.com/auth/gmail.readonly",

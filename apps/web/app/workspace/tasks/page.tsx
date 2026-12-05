@@ -12,6 +12,7 @@ interface ApprovalItem {
   status: string;
   previewTitle: string;
   previewSummary: string;
+  resultJson?: string | null;
   createdAt: string;
 }
 
@@ -29,6 +30,8 @@ export default function TasksApprovalsPage() {
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [groupBy, setGroupBy] = useState<"status" | "tool" | "flat">("status");
+  const [decidingId, setDecidingId] = useState<string | null>(null);
+  const [approvalMessage, setApprovalMessage] = useState<{ text: string; tone: "ok" | "error" } | null>(null);
   const [runningWorkflow, setRunningWorkflow] = useState<string | null>(null);
   const [workflowMessage, setWorkflowMessage] = useState<{ text: string; tone: "ok" | "error" } | null>(null);
   const [selectedJobOutput, setSelectedJobOutput] = useState<{ id: string; type: string; markdown: string } | null>(null);
@@ -50,10 +53,40 @@ export default function TasksApprovalsPage() {
   }, [load]);
 
   const decide = async (id: string, approve: boolean) => {
-    await fetch(`/api/actions/${id}/${approve ? "approve" : "reject"}`, {
-      method: "POST",
-    });
-    await load();
+    setDecidingId(id);
+    setApprovalMessage(null);
+    try {
+      const res = await fetch(`/api/actions/${id}/${approve ? "approve" : "reject"}`, {
+        method: "POST",
+      });
+      const d = (await res.json()) as {
+        error?: { message?: string };
+      };
+      if (!res.ok) {
+        setApprovalMessage({
+          text: d.error?.message || "Action failed. Check Integrations permissions and try again.",
+          tone: "error",
+        });
+      } else {
+        setApprovalMessage({
+          text: approve ? "Action executed cleanly." : "Action dismissed.",
+          tone: "ok",
+        });
+      }
+      await load();
+    } finally {
+      setDecidingId(null);
+    }
+  };
+
+  const extractApprovalError = (resultJson?: string | null): string | null => {
+    if (!resultJson) return null;
+    try {
+      const parsed = JSON.parse(resultJson) as { error?: string };
+      return parsed.error || null;
+    } catch {
+      return null;
+    }
   };
 
   const triggerWorkflow = async (
@@ -247,7 +280,18 @@ export default function TasksApprovalsPage() {
             </div>
           </div>
 
-          <div className="mt-4 max-h-[380px] space-y-5 overflow-y-auto pr-1">
+          <div className="mt-4 max-h-[420px] space-y-5 overflow-y-auto pr-1">
+            {approvalMessage && (
+              <div
+                className={`rounded-lg border px-3.5 py-2 text-xs ${
+                  approvalMessage.tone === "error"
+                    ? "border-rose-500/40 bg-rose-950/30 text-rose-200"
+                    : "border-[#324635] bg-[#121d14] text-[#c6f879]"
+                }`}
+              >
+                {approvalMessage.text}
+              </div>
+            )}
             {approvals.length === 0 ? (
               <p className="py-6 text-xs text-[#7c9280]">No pending or historical approvals.</p>
             ) : (
@@ -259,33 +303,66 @@ export default function TasksApprovalsPage() {
                     </div>
                   )}
                   <div className="divide-y divide-[#223025] rounded-lg border border-[#212f23] bg-[#0c120d] px-4">
-                    {list.map((a) => (
-                      <div key={a.id} className="flex flex-wrap items-center justify-between gap-4 py-4">
-                        <div>
-                          <div className="font-mono-label text-[10px] text-[#c6f879]">
-                            {a.toolName} · {a.risk} · status: {a.status}
+                    {list.map((a) => {
+                      const errText = a.status === "failed" ? extractApprovalError(a.resultJson) : null;
+                      return (
+                        <div key={a.id} className="flex flex-wrap items-center justify-between gap-4 py-4">
+                          <div className="min-w-0 flex-1">
+                            <div className="font-mono-label text-[10px] text-[#c6f879]">
+                              {a.toolName} · {a.risk} · status: {a.status}
+                            </div>
+                            <div className="mt-1 text-sm font-bold text-white">{a.previewTitle}</div>
+                            <div className="text-xs text-[#91a795]">{a.previewSummary}</div>
+                            {errText && (
+                              <div className="mt-1.5 text-[11px] font-medium text-rose-300">
+                                Error: {errText}
+                              </div>
+                            )}
                           </div>
-                          <div className="mt-1 text-sm font-bold text-white">{a.previewTitle}</div>
-                          <div className="text-xs text-[#91a795]">{a.previewSummary}</div>
+                          {a.status === "pending" && (
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                disabled={decidingId === a.id}
+                                onClick={() => decide(a.id, true)}
+                                className="rounded-md bg-[#c6f879] px-3 py-1.5 text-xs font-extrabold text-[#0b140a] disabled:opacity-50"
+                              >
+                                {decidingId === a.id ? "Executing..." : "Approve & Execute"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={decidingId === a.id}
+                                onClick={() => decide(a.id, false)}
+                                className="rounded-md border border-rose-400/50 px-3 py-1.5 text-xs font-bold text-rose-200 disabled:opacity-50"
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          )}
+                          {a.status === "failed" && (
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                disabled={decidingId === a.id}
+                                onClick={() => decide(a.id, true)}
+                                className="inline-flex items-center gap-1.5 rounded-md bg-[#c6f879] px-3 py-1.5 text-xs font-extrabold text-[#0b140a] disabled:opacity-50"
+                              >
+                                <RefreshCw size={12} className={decidingId === a.id ? "animate-spin" : ""} />
+                                {decidingId === a.id ? "Retrying..." : "Retry"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={decidingId === a.id}
+                                onClick={() => decide(a.id, false)}
+                                className="rounded-md border border-rose-400/50 px-3 py-1.5 text-xs font-bold text-rose-200 disabled:opacity-50"
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          )}
                         </div>
-                        {a.status === "pending" && (
-                          <div className="flex gap-2">
-                            <button
-                              onClick={() => decide(a.id, true)}
-                              className="rounded-md bg-[#c6f879] px-3 py-1.5 text-xs font-extrabold text-[#0b140a]"
-                            >
-                              Approve &amp; Execute
-                            </button>
-                            <button
-                              onClick={() => decide(a.id, false)}
-                              className="rounded-md border border-rose-400/50 px-3 py-1.5 text-xs font-bold text-rose-200"
-                            >
-                              Reject
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               ))

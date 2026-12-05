@@ -1,7 +1,10 @@
 import { NextRequest } from "next/server";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { POST as registerRoute } from "@/app/api/auth/register/route";
+import { POST as actionApprovePost } from "@/app/api/actions/[id]/approve/route";
+import { POST as actionRejectPost } from "@/app/api/actions/[id]/reject/route";
 import { GET as approvalsGet } from "@/app/api/approvals/route";
+import { POST as googleConnectPost } from "@/app/api/integrations/google/connect/route";
 import { DELETE as flowDelete, GET as flowGet, PATCH as flowPatch } from "@/app/api/flows/[id]/route";
 import { GET as flowRunsGet } from "@/app/api/flows/[id]/runs/route";
 import { GET as flowSheetsGet } from "@/app/api/flows/[id]/sheets/route";
@@ -420,5 +423,134 @@ describe("MATRIX Flow Studio E2E Automation, Form/Sheet/AI/Email & Security", ()
     });
     expect(readRes.rowCount).toBe(1);
     expect(readRes.rows[0]).toEqual({ Name: "Alice", Email: "alice@example.com" });
+  });
+
+  it("enables full Google Workspace + Sheets default scopes and allows retrying or dismissing failed approvals", async () => {
+    const prevCid = process.env.GOOGLE_CLIENT_ID;
+    const prevCsec = process.env.GOOGLE_CLIENT_SECRET;
+    process.env.GOOGLE_CLIENT_ID = "888888-testclient.apps.googleusercontent.com";
+    process.env.GOOGLE_CLIENT_SECRET = "GOCSPX-test-secret";
+
+    try {
+      const connectRes = await googleConnectPost(
+        makeReq(
+          "http://localhost:3000/api/integrations/google/connect",
+          "POST",
+          { defaultWorkspacePack: true, includeGrantedScopes: true },
+          cookieA,
+        ),
+      );
+      expect(connectRes.status).toBe(200);
+      const { scopes } = (await connectRes.json()) as { scopes: string[] };
+      expect(scopes).toContain("https://www.googleapis.com/auth/gmail.modify");
+      expect(scopes).toContain("https://www.googleapis.com/auth/calendar.events");
+      expect(scopes).toContain("https://www.googleapis.com/auth/drive.file");
+      expect(scopes).toContain("https://www.googleapis.com/auth/spreadsheets");
+    } finally {
+      process.env.GOOGLE_CLIENT_ID = prevCid;
+      process.env.GOOGLE_CLIENT_SECRET = prevCsec;
+    }
+
+    // Seed Google connection WITH gmail.modify so retry succeeds
+    const futureExp = new Date(Date.now() + 3600_000);
+    const integ = await getDb().integration.upsert({
+      where: {
+        tenantId_userId_provider: {
+          tenantId: ctxA.tenantId,
+          userId: ctxA.userId,
+          provider: "google",
+        },
+      },
+      update: {
+        status: "connected",
+        scopes:
+          "https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.modify",
+      },
+      create: {
+        tenantId: ctxA.tenantId,
+        userId: ctxA.userId,
+        provider: "google",
+        accountEmail: "retry@gmail.com",
+        scopes:
+          "https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.modify",
+        status: "connected",
+      },
+    });
+    const encAcc = encryptSecret("mock_gmail_retry_token");
+    await getDb().oAuthCredential.create({
+      data: {
+        tenantId: ctxA.tenantId,
+        userId: ctxA.userId,
+        integrationId: integ.id,
+        accessCiphertext: encAcc.ciphertext,
+        accessIv: encAcc.iv,
+        accessTag: encAcc.authTag,
+        expiresAt: futureExp,
+        scopes: "https://www.googleapis.com/auth/gmail.modify",
+      },
+    });
+
+    const failedToRetry = await getDb().approval.create({
+      data: {
+        tenantId: ctxA.tenantId,
+        userId: ctxA.userId,
+        toolName: "gmail_send",
+        risk: "write",
+        status: "failed",
+        previewTitle: "Retry email send",
+        previewSummary: "Retry send after OAuth update",
+        payloadJson: JSON.stringify({
+          payload: {
+            to: "recipient@example.com",
+            subject: "Retried Email",
+            body: "Sent on retry!",
+          },
+        }),
+        idempotencyKey: `retry_${Date.now()}`,
+        resultJson: JSON.stringify({ error: "Missing gmail.compose scope" }),
+      },
+    });
+
+    const failedToDismiss = await getDb().approval.create({
+      data: {
+        tenantId: ctxA.tenantId,
+        userId: ctxA.userId,
+        toolName: "gmail_send",
+        risk: "write",
+        status: "failed",
+        previewTitle: "Dismiss failed email",
+        previewSummary: "No longer needed",
+        payloadJson: JSON.stringify({
+          payload: { to: "old@example.com", subject: "Old", body: "Old" },
+        }),
+        idempotencyKey: `dismiss_${Date.now()}`,
+      },
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ id: "msg_retried_1", threadId: "thr_retried_1" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+
+    const retryRes = await actionApprovePost(
+      makeReq(`http://localhost:3000/api/actions/${failedToRetry.id}/approve`, "POST", {}, cookieA),
+      { params: Promise.resolve({ id: failedToRetry.id }) },
+    );
+    expect(retryRes.status).toBe(200);
+    const retryJson = (await retryRes.json()) as { approval: { status: string } };
+    expect(retryJson.approval.status).toBe("executed");
+
+    const dismissRes = await actionRejectPost(
+      makeReq(`http://localhost:3000/api/actions/${failedToDismiss.id}/reject`, "POST", {}, cookieA),
+      { params: Promise.resolve({ id: failedToDismiss.id }) },
+    );
+    expect(dismissRes.status).toBe(200);
+    const dismissJson = (await dismissRes.json()) as { approval: { status: string } };
+    expect(dismissJson.approval.status).toBe("rejected");
   });
 });

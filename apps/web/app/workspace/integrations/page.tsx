@@ -4,7 +4,6 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   AlertTriangle,
   CalendarDays,
-  CheckCircle2,
   Clock,
   Globe,
   HardDrive,
@@ -29,17 +28,6 @@ interface IntegrationItem {
   status: string;
   lastError?: string | null;
   lastSyncedAt?: string | null;
-}
-
-interface ScopeCatalogItem {
-  scope: string;
-  id: string;
-  label: string;
-  service: "identity" | "gmail" | "calendar" | "drive" | "sheets";
-  accessLevel: "read" | "draft" | "write";
-  scopeTier?: "non_sensitive" | "sensitive" | "restricted";
-  description: string;
-  recommendedBaseline: boolean;
 }
 
 interface ToolPermissionItem {
@@ -124,8 +112,6 @@ export default function IntegrationsPage() {
 
   const [integrations, setIntegrations] = useState<IntegrationItem[]>([]);
   const [connectors, setConnectors] = useState<ConnectorsStatus | null>(null);
-  const [scopeCatalog, setScopeCatalog] = useState<ScopeCatalogItem[]>([]);
-  const [selectedScopes, setSelectedScopes] = useState<string[]>([]);
   const [toolPermissions, setToolPermissions] = useState<ToolPermissionItem[]>([]);
 
   const [message, setMessage] = useState<{ text: string; tone?: "ok" | "error" } | null>(null);
@@ -145,14 +131,12 @@ export default function IntegrationsPage() {
     const d = (await res.json()) as {
       integrations: IntegrationItem[];
       connectors: ConnectorsStatus;
-      googleScopeCatalog: ScopeCatalogItem[];
       toolPermissions: ToolPermissionItem[];
     };
 
     const nextIntegrations = d.integrations ?? [];
     setIntegrations(nextIntegrations);
     setConnectors(d.connectors ?? null);
-    setScopeCatalog(d.googleScopeCatalog ?? []);
     setToolPermissions(d.toolPermissions ?? []);
 
     if (d.connectors) {
@@ -160,18 +144,6 @@ export default function IntegrationsPage() {
       setSearchBaseUrl(d.connectors.webSearch.baseUrl ?? "");
       setMapsProvider(d.connectors.maps.provider);
     }
-
-    const googleRec = nextIntegrations.find((i) => i.provider === "google");
-    const granted = googleRec?.scopes
-      ? googleRec.scopes.split(/\s+/).filter(Boolean)
-      : [];
-    setSelectedScopes((prev) => {
-      if (prev.length > 0) return prev;
-      if (granted.length > 0) return granted;
-      return (d.googleScopeCatalog ?? [])
-        .filter((s) => s.recommendedBaseline)
-        .map((s) => s.scope);
-    });
   }, []);
 
   useEffect(() => {
@@ -200,19 +172,13 @@ export default function IntegrationsPage() {
     (googleRecord?.scopes || "").split(/\s+/).filter(Boolean),
   );
 
-  const toggleScope = (scope: string) => {
-    setSelectedScopes((prev) =>
-      prev.includes(scope) ? prev.filter((s) => s !== scope) : [...prev, scope],
-    );
-  };
-
   const connectGoogle = async () => {
     setMessage(null);
     const res = await fetch("/api/integrations/google/connect", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        scopes: selectedScopes,
+        defaultWorkspacePack: true,
         includeGrantedScopes: true,
       }),
     });
@@ -615,113 +581,9 @@ export default function IntegrationsPage() {
             })()}
           </div>
 
-          {/* Granular Google Scope Selector */}
-          <div className="mt-5">
-            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="font-mono-label text-[10px] tracking-widest text-[#839a87] uppercase">
-                Requested &amp; Granted Google API Permissions (Least Privilege)
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setSelectedScopes(
-                      scopeCatalog
-                        .filter((s) => s.recommendedBaseline)
-                        .map((s) => s.scope),
-                    )
-                  }
-                  className="font-mono-label rounded border border-[#2d4030] bg-[#141f16] px-2 py-1 text-[10px] font-bold text-[#9eb6a0] hover:border-[#c6f879]"
-                >
-                  Read-Only Baseline
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setSelectedScopes([
-                      "https://www.googleapis.com/auth/userinfo.email",
-                      "https://www.googleapis.com/auth/gmail.modify",
-                      "https://www.googleapis.com/auth/calendar.events",
-                      "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
-                      "https://www.googleapis.com/auth/drive.file",
-                    ])
-                  }
-                  className="font-mono-label rounded border border-[#2d4030] bg-[#141f16] px-2 py-1 text-[10px] font-bold text-[#c6f879] hover:border-[#c6f879]"
-                >
-                  Workspace Standard (gmail.modify + calendar + drive.file)
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setSelectedScopes([
-                      "https://www.googleapis.com/auth/userinfo.email",
-                      "https://www.googleapis.com/auth/gmail.modify",
-                      "https://www.googleapis.com/auth/calendar.events",
-                      "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
-                      "https://www.googleapis.com/auth/drive.file",
-                      "https://www.googleapis.com/auth/spreadsheets",
-                    ])
-                  }
-                  className="font-mono-label rounded border border-[#2d4030] bg-[#141f16] px-2 py-1 text-[10px] font-bold text-[#c6f879] hover:border-[#c6f879]"
-                >
-                  + Flows Pack (Add Google Sheets)
-                </button>
-              </div>
-            </div>
-            <div className="grid gap-2.5 md:grid-cols-2 lg:grid-cols-3">
-              {scopeCatalog.map((item) => {
-                const checked = selectedScopes.includes(item.scope);
-                const isGranted = grantedSet.has(item.scope);
-                return (
-                  <label
-                    key={item.scope}
-                    className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 transition ${
-                      checked
-                        ? "border-[#c6f879]/60 bg-[#152117]"
-                        : "border-[#253328] bg-[#0c120d] hover:border-[#354b38]"
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleScope(item.scope)}
-                      className="mt-0.5 accent-[#c6f879]"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs font-bold text-white">{item.label}</span>
-                        <span
-                          className={`font-mono-label rounded px-1.5 py-0.5 text-[9px] uppercase ${
-                            item.accessLevel === "write"
-                              ? "bg-amber-950/50 text-amber-300"
-                              : "bg-[#1a281d] text-[#9eb6a0]"
-                          }`}
-                        >
-                          {item.accessLevel}
-                        </span>
-                        {item.scopeTier === "restricted" && (
-                          <span className="font-mono-label rounded bg-amber-950/40 px-1.5 py-0.5 text-[9px] text-amber-200">
-                            RESTRICTED
-                          </span>
-                        )}
-                        {isGranted && (
-                          <span className="font-mono-label inline-flex items-center gap-0.5 rounded bg-[#213123] px-1.5 py-0.5 text-[9px] text-[#c6f879]">
-                            <CheckCircle2 size={9} /> GRANTED
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-1 text-[11px] leading-relaxed text-[#8ea592]">
-                        {item.description}
-                      </p>
-                      <div className="font-mono-label mt-1 truncate text-[9px] text-[#6d8272]">
-                        {item.scope}
-                      </div>
-                    </div>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
+          <p className="mt-4 text-[11px] text-[#7c9280]">
+            Connecting Google automatically requests Gmail, Google Calendar, Drive App Files, and Google Sheets access by default so MATRIX tools and Flow Studio work without manual scope selection.
+          </p>
         </div>
 
         {/* Section 2: External APIs & Browser Geolocation */}

@@ -1099,12 +1099,13 @@ export async function approveAndExecuteAction(
   const existing = await prisma.approval.findUnique({ where: { id: approvalId } });
   const record = assertTenantOwnership(existing, ctx, "Approval");
 
-  if (record.status !== "pending") {
+  if (record.status !== "pending" && record.status !== "failed") {
     throw new MatrixError({
       code: "VALIDATION_ERROR",
       message: `Approval "${approvalId}" cannot be approved because status is "${record.status}".`,
     });
   }
+  const isRetry = record.status === "failed";
 
   const tool = getRegisteredTool(record.toolName);
   if (!tool) {
@@ -1124,6 +1125,17 @@ export async function approveAndExecuteAction(
     where: { id: record.id },
     data: { status: "approved", decidedAt: new Date() },
   });
+  if (isRetry) {
+    await recordAuditLog({
+      tenantId: ctx.tenantId,
+      userId: ctx.userId,
+      requestId,
+      action: "approval.retried",
+      resource: `approval:${record.id}`,
+      outcome: "success",
+      detail: { toolName: record.toolName },
+    });
+  }
 
   const toolCtx: ToolContext = {
     auth: ctx,

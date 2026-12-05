@@ -6,11 +6,13 @@ import { MatrixError } from "@matrix/shared/errors";
 import {
   GOOGLE_PKCE_COOKIE_NAME,
   initiateGoogleOAuth,
+  WORKSPACE_DEFAULT_GOOGLE_SCOPES,
 } from "@matrix/tools/gmail/oauth";
 
 const ConnectGoogleSchema = z.object({
   scopes: z.array(z.string()).optional(),
   includeGrantedScopes: z.boolean().optional(),
+  defaultWorkspacePack: z.boolean().optional(),
 });
 
 export const POST = withApiHandler(async (req) => {
@@ -39,7 +41,9 @@ export const POST = withApiHandler(async (req) => {
         },
       });
     }
-    scopes = parsed.data.scopes;
+    scopes =
+      parsed.data.scopes ??
+      (parsed.data.defaultWorkspacePack ? WORKSPACE_DEFAULT_GOOGLE_SCOPES : undefined);
     includeGrantedScopes = parsed.data.includeGrantedScopes;
   }
 

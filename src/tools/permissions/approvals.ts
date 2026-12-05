@@ -69,7 +69,7 @@ export async function rejectApproval(
   const existing = await prisma.approval.findUnique({ where: { id: approvalId } });
   const record = assertTenantOwnership(existing, ctx, "Approval");
 
-  if (record.status !== "pending") {
+  if (record.status !== "pending" && record.status !== "failed") {
     throw new MatrixError({
       code: "VALIDATION_ERROR",
       message: `Approval "${approvalId}" is already ${record.status}.`,
