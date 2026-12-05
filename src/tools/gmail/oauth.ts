@@ -13,7 +13,7 @@ export interface GoogleOAuthScopeDefinition {
   scope: string;
   id: string;
   label: string;
-  service: "identity" | "gmail" | "calendar" | "drive";
+  service: "identity" | "gmail" | "calendar" | "drive" | "sheets";
   accessLevel: "read" | "draft" | "write";
   scopeTier: "non_sensitive" | "sensitive" | "restricted";
   description: string;
@@ -113,6 +113,27 @@ export const GOOGLE_OAUTH_SCOPE_CATALOG: readonly GoogleOAuthScopeDefinition[] =
     description: "Search and read across existing Drive files read-only (requires restricted-scope CASA verification).",
     recommendedBaseline: false,
   },
+  {
+    scope: "https://www.googleapis.com/auth/spreadsheets",
+    id: "sheets_write",
+    label: "Google Sheets Read & Append",
+    service: "sheets",
+    accessLevel: "write",
+    scopeTier: "sensitive",
+    description:
+      "Read, create, and append rows in authorized Google Sheets for automated workflows.",
+    recommendedBaseline: false,
+  },
+  {
+    scope: "https://www.googleapis.com/auth/spreadsheets.readonly",
+    id: "sheets_readonly",
+    label: "Google Sheets Read-Only",
+    service: "sheets",
+    accessLevel: "read",
+    scopeTier: "sensitive",
+    description: "Read ranges and headers from authorized Google Sheets inside MATRIX Flow Studio.",
+    recommendedBaseline: false,
+  },
 ] as const;
 
 const ALLOWED_GOOGLE_SCOPES = new Set(GOOGLE_OAUTH_SCOPE_CATALOG.map((s) => s.scope));
@@ -131,6 +152,9 @@ const SCOPE_IMPLICATIONS: Record<string, readonly string[]> = {
   ],
   "https://www.googleapis.com/auth/calendar.readonly": [
     "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+  ],
+  "https://www.googleapis.com/auth/spreadsheets": [
+    "https://www.googleapis.com/auth/spreadsheets.readonly",
   ],
 };
 
@@ -164,6 +188,11 @@ export interface GoogleServiceConnectionSummary {
     status: "connected" | "read_only" | "app_files" | "disconnected" | "needs_reauth";
     hasDriveFile: boolean;
     hasDriveReadonly: boolean;
+  };
+  sheets: {
+    status: "connected" | "read_only" | "disconnected" | "needs_reauth";
+    canRead: boolean;
+    canWrite: boolean;
   };
 }
 
@@ -199,6 +228,12 @@ export function summarizeGoogleWorkspaceServices(
   const driveFile = granted.has("https://www.googleapis.com/auth/drive.file");
   const driveReadonly = granted.has("https://www.googleapis.com/auth/drive.readonly");
 
+  const sheetsWrite = granted.has("https://www.googleapis.com/auth/spreadsheets");
+  const sheetsRead = satisfiesGoogleScope(
+    granted,
+    "https://www.googleapis.com/auth/spreadsheets.readonly",
+  );
+
   const gmailStatus: GoogleServiceConnectionSummary["gmail"]["status"] = !isHealthy
     ? needsReauth && (gmailRead || gmailCompose || gmailModify)
       ? "needs_reauth"
@@ -233,6 +268,16 @@ export function summarizeGoogleWorkspaceServices(
           ? "read_only"
           : "disconnected";
 
+  const sheetsStatus: GoogleServiceConnectionSummary["sheets"]["status"] = !isHealthy
+    ? needsReauth && (sheetsWrite || sheetsRead)
+      ? "needs_reauth"
+      : "disconnected"
+    : sheetsWrite
+      ? "connected"
+      : sheetsRead
+        ? "read_only"
+        : "disconnected";
+
   return {
     gmail: {
       status: gmailStatus,
@@ -250,6 +295,11 @@ export function summarizeGoogleWorkspaceServices(
       status: driveStatus,
       hasDriveFile: isHealthy && driveFile,
       hasDriveReadonly: isHealthy && driveReadonly,
+    },
+    sheets: {
+      status: sheetsStatus,
+      canRead: isHealthy && sheetsRead,
+      canWrite: isHealthy && sheetsWrite,
     },
   };
 }

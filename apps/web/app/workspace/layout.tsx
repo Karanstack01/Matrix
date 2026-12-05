@@ -54,11 +54,11 @@ const NAV_ITEMS: NavItem[] = [
   },
   {
     group: "WORKSPACE",
-    label: "Cash & Procurement",
-    shortLabel: "Cash & Proc",
-    href: "/workspace/finance",
-    title: "Cash & Procurement",
-    subtitle: "Deterministic margins, 90-day cash forecasts & supplier landed-cost comparisons",
+    label: "Flows",
+    shortLabel: "Flows",
+    href: "/workspace/flows",
+    title: "MATRIX Flow Studio",
+    subtitle: "Visual n8n-style AI workflows — Forms, Google Sheets, MATRIX AI & Gmail",
     icon: <Workflow size={16} />,
   },
   {
@@ -157,6 +157,16 @@ const NAV_ITEMS: NavItem[] = [
   },
 ];
 
+const FINANCE_META: NavItem = {
+  group: "WORKSPACE",
+  label: "Cash & Procurement",
+  shortLabel: "Cash & Proc",
+  href: "/workspace/finance",
+  title: "Cash & Procurement",
+  subtitle: "Deterministic margins, 90-day cash forecasts & supplier landed-cost comparisons",
+  icon: <Workflow size={16} />,
+};
+
 const PROFILE_META: NavItem = {
   group: "SYSTEM",
   label: "Profile & Preferences",
@@ -247,6 +257,9 @@ function PersistentWorkspaceChrome({ children }: { children: ReactNode }) {
     if (currentHref.startsWith("/workspace/profile")) {
       return PROFILE_META;
     }
+    if (currentHref.startsWith("/workspace/finance")) {
+      return FINANCE_META;
+    }
     return (
       NAV_ITEMS.find((i) =>
         i.href === "/workspace"
@@ -257,7 +270,7 @@ function PersistentWorkspaceChrome({ children }: { children: ReactNode }) {
   }, [currentHref]);
 
   const filteredNav = useMemo(() => {
-    const allItems = [...NAV_ITEMS, PROFILE_META];
+    const allItems = [...NAV_ITEMS, FINANCE_META, PROFILE_META];
     const q = cmdSearch.trim().toLowerCase();
     if (!q) return allItems;
     return allItems.filter(

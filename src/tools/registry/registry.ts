@@ -48,6 +48,13 @@ import {
   searchGoogleDriveFiles,
   updateGoogleDriveFile,
 } from "../drive/client";
+import {
+  appendGoogleSheetRow,
+  createGoogleSpreadsheet,
+  readGoogleSheetRange,
+  SHEETS_READ_SCOPE,
+  SHEETS_WRITE_SCOPE,
+} from "../sheets/client";
 import { getUserJob, listUserJobs, runTrackedJob } from "../../jobs/queue";
 import {
   runAutomationWorkflow,
@@ -978,6 +985,69 @@ const toolsList: ErasedMatrixTool[] = [
         ...output,
       };
     },
+  }),
+  defineTool({
+    name: "sheets_read_range",
+    description: "Read rows and headers from an authorized Google Sheet range.",
+    risk: "read",
+    inputSchema: z.object({
+      spreadsheetId: z.string().min(4),
+      range: z.string().default("Sheet1!A1:Z100"),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        spreadsheetId: { type: "string" },
+        range: { type: "string" },
+      },
+      required: ["spreadsheetId"],
+    },
+    requiredScopes: [SHEETS_READ_SCOPE],
+    execute: async (input, ctx) => readGoogleSheetRange(ctx.auth, input),
+  }),
+  defineTool({
+    name: "sheets_append_row",
+    description: "Append a structured row to an authorized Google Sheet.",
+    risk: "draft",
+    inputSchema: z.object({
+      spreadsheetId: z.string().min(4),
+      range: z.string().default("Sheet1!A:Z"),
+      values: z.array(z.union([z.string(), z.number(), z.boolean()])).optional(),
+      rowObject: z.record(z.string(), z.unknown()).optional(),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        spreadsheetId: { type: "string" },
+        range: { type: "string" },
+        values: { type: "array" },
+        rowObject: { type: "object" },
+      },
+      required: ["spreadsheetId"],
+    },
+    requiredScopes: [SHEETS_WRITE_SCOPE],
+    execute: async (input, ctx) => appendGoogleSheetRow(ctx.auth, input),
+  }),
+  defineTool({
+    name: "sheets_create_spreadsheet",
+    description: "Create a new Google Spreadsheet with optional column headers.",
+    risk: "draft",
+    inputSchema: z.object({
+      title: z.string().min(1).max(160),
+      sheetName: z.string().default("Responses"),
+      headers: z.array(z.string()).optional(),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        sheetName: { type: "string" },
+        headers: { type: "array", items: { type: "string" } },
+      },
+      required: ["title"],
+    },
+    requiredScopes: [SHEETS_WRITE_SCOPE],
+    execute: async (input, ctx) => createGoogleSpreadsheet(ctx.auth, input),
   }),
   defineTool({
     name: "workflow_status",

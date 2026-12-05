@@ -866,3 +866,28 @@ html[data-theme="light"] .matrix-landing-root .matrix-landing-dialog .hover\:tex
 html[data-theme="light"] .matrix-landing-root .matrix-landing-dialog .hover\:border-\[\#c6f879\]:hover {
   border-color: #2f6c3a !important;
 }
+
+/* ============================================================================
+   MATRIX Flow Studio Architectural Dot-Grid Canvas
+   ============================================================================ */
+.matrix-flow-canvas-grid {
+  background-color: #090e0a;
+  background-image: radial-gradient(rgba(142, 165, 146, 0.22) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+html[data-theme="light"] .matrix-flow-canvas-grid {
+  background-color: #f3f6f1;
+  background-image: radial-gradient(rgba(47, 108, 58, 0.2) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+/* Crisp Flow Studio badge & icon accents in Light Mode */
+html[data-theme="light"] .matrix-workspace-root .text-sky-300 { color: #0369a1 !important; }
+html[data-theme="light"] .matrix-workspace-root .text-violet-300 { color: #6d28d9 !important; }
+html[data-theme="light"] .matrix-workspace-root .text-orange-300 { color: #c2410c !important; }
+html[data-theme="light"] .matrix-workspace-root .text-cyan-300 { color: #0e7490 !important; }
+html[data-theme="light"] .matrix-workspace-root .text-indigo-300 { color: #4338ca !important; }
+html[data-theme="light"] .matrix-workspace-root .text-emerald-300 { color: #047857 !important; }
+html[data-theme="light"] .matrix-workspace-root .text-teal-300 { color: #0f766e !important; }
+html[data-theme="light"] .matrix-workspace-root .text-yellow-300 { color: #a16207 !important; }

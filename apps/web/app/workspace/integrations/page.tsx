@@ -14,6 +14,7 @@ import {
   Navigation,
   PlugZap,
   RefreshCw,
+  Table2,
   Unplug,
 } from "lucide-react";
 import { WorkspaceShell } from "@/components/WorkspaceShell";
@@ -34,7 +35,7 @@ interface ScopeCatalogItem {
   scope: string;
   id: string;
   label: string;
-  service: "identity" | "gmail" | "calendar" | "drive";
+  service: "identity" | "gmail" | "calendar" | "drive" | "sheets";
   accessLevel: "read" | "draft" | "write";
   scopeTier?: "non_sensitive" | "sensitive" | "restricted";
   description: string;
@@ -76,6 +77,11 @@ interface GoogleWorkspaceStatus {
       status: "connected" | "read_only" | "app_files" | "disconnected" | "needs_reauth";
       hasDriveFile: boolean;
       hasDriveReadonly: boolean;
+    };
+    sheets?: {
+      status: "connected" | "read_only" | "disconnected" | "needs_reauth";
+      canRead: boolean;
+      canWrite: boolean;
     };
   };
 }
@@ -514,13 +520,14 @@ export default function IntegrationsPage() {
             </div>
           )}
 
-          {/* Per-Service Connection Status Cards: Gmail, Calendar, Drive */}
-          <div className="mt-5 grid gap-3 md:grid-cols-3">
+          {/* Per-Service Connection Status Cards: Gmail, Calendar, Drive, Sheets */}
+          <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {(() => {
               const svc = connectors?.googleWorkspace?.services;
               const gmailState = svc?.gmail.status ?? "disconnected";
               const calState = svc?.calendar.status ?? "disconnected";
               const driveState = svc?.drive.status ?? "disconnected";
+              const sheetsState = svc?.sheets?.status ?? "disconnected";
 
               const cards = [
                 {
@@ -560,6 +567,17 @@ export default function IntegrationsPage() {
                         : svc?.drive.hasDriveReadonly
                           ? "Read-only Drive search active (restricted scope)"
                           : "Not authorized yet",
+                },
+                {
+                  key: "sheets",
+                  title: "Google Sheets",
+                  icon: Table2,
+                  status: sheetsState,
+                  detail: svc?.sheets?.canWrite
+                    ? "Create, read & append live Sheet rows from MATRIX Flows"
+                    : svc?.sheets?.canRead
+                      ? "Read-only Google Sheet range access"
+                      : "Built-in MATRIX Sheet active; authorize Sheets scope for live Google Sheets sync",
                 },
               ];
 
@@ -631,6 +649,22 @@ export default function IntegrationsPage() {
                   className="font-mono-label rounded border border-[#2d4030] bg-[#141f16] px-2 py-1 text-[10px] font-bold text-[#c6f879] hover:border-[#c6f879]"
                 >
                   Workspace Standard (gmail.modify + calendar + drive.file)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedScopes([
+                      "https://www.googleapis.com/auth/userinfo.email",
+                      "https://www.googleapis.com/auth/gmail.modify",
+                      "https://www.googleapis.com/auth/calendar.events",
+                      "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+                      "https://www.googleapis.com/auth/drive.file",
+                      "https://www.googleapis.com/auth/spreadsheets",
+                    ])
+                  }
+                  className="font-mono-label rounded border border-[#2d4030] bg-[#141f16] px-2 py-1 text-[10px] font-bold text-[#c6f879] hover:border-[#c6f879]"
+                >
+                  + Flows Pack (Add Google Sheets)
                 </button>
               </div>
             </div>

@@ -40,6 +40,9 @@ model User {
   feedbacks            Feedback[]
   jobs                 Job[]
   customerInteractions CustomerInteraction[]
+  workflowFlows        WorkflowFlow[]
+  workflowRuns         WorkflowRun[]
+  workflowSheetRows    WorkflowSheetRow[]
 }
 
 model Tenant {
@@ -71,6 +74,9 @@ model Tenant {
   feedbacks            Feedback[]
   jobs                 Job[]
   customerInteractions CustomerInteraction[]
+  workflowFlows        WorkflowFlow[]
+  workflowRuns         WorkflowRun[]
+  workflowSheetRows    WorkflowSheetRow[]
 }
 
 model Membership {
@@ -530,4 +536,70 @@ model CustomerInteraction {
   @@index([tenantId, userId, status])
   @@index([tenantId, userId, customerEmail])
   @@index([tenantId, userId, threadId])
+}
+
+model WorkflowFlow {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  userId               String
+  name                 String
+  description          String?
+  status               String    @default("draft") // draft | active | paused
+  formSlug             String?   @unique
+  webhookSecretEncJson String?
+  nodesJson            String
+  edgesJson            String
+  viewportJson         String?
+  lastRunAt            DateTime?
+  lastRunStatus        String?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  tenant    Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user      User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  runs      WorkflowRun[]
+  sheetRows WorkflowSheetRow[]
+
+  @@index([tenantId, userId, updatedAt])
+  @@index([tenantId, userId, status])
+}
+
+model WorkflowRun {
+  id                 String    @id @default(cuid())
+  flowId             String
+  tenantId           String
+  userId             String
+  triggerType        String // manual | form | webhook | schedule | resume
+  status             String    @default("running") // running | waiting_approval | completed | failed
+  triggerPayloadJson String
+  nodeResultsJson    String
+  finalOutputJson    String?
+  error              String?
+  startedAt          DateTime  @default(now())
+  completedAt        DateTime?
+
+  flow   WorkflowFlow @relation(fields: [flowId], references: [id], onDelete: Cascade)
+  tenant Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([flowId, startedAt])
+  @@index([tenantId, userId, startedAt])
+}
+
+model WorkflowSheetRow {
+  id          String   @id @default(cuid())
+  flowId      String
+  tenantId    String
+  userId      String
+  sheetName   String   @default("Responses")
+  rowDataJson String
+  sourceRunId String?
+  createdAt   DateTime @default(now())
+
+  flow   WorkflowFlow @relation(fields: [flowId], references: [id], onDelete: Cascade)
+  tenant Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([flowId, sheetName, createdAt])
+  @@index([tenantId, userId])
 }
