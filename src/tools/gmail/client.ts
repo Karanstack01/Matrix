@@ -126,6 +126,59 @@ interface GmailMimePart {
   parts?: GmailMimePart[];
 }
 
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : "";
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : "";
+    });
+}
+
+function htmlEmailToReadableText(html: string): string {
+  const cleaned = html
+    .replace(/<head[\s\S]*?<\/head>/gi, "")
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(
+      /<a\b[^>]*href=["'](https?:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
+      (_m, href: string, inner: string) => {
+        const label = inner.replace(/<[^>]+>/g, "").trim();
+        if (!label || label === href) return href;
+        return `${label} (${href})`;
+      },
+    )
+    .replace(/<hr\b[^>]*>/gi, "\n---\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<li\b[^>]*>/gi, "\n• ")
+    .replace(/<\/(p|div|section|article|header|footer|h[1-6]|tr|blockquote|ul|ol|pre)>/gi, "\n")
+    .replace(/<\/(td|th)>/gi, " | ")
+    .replace(/<[^>]+>/g, " ");
+
+  const decoded = decodeHtmlEntities(cleaned);
+  return decoded
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").replace(/^\|\s*|\s*\|$/g, "").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 function extractBodyFromPayload(payload?: GmailMimePart): string {
   if (!payload) return "";
 
@@ -141,16 +194,11 @@ function extractBodyFromPayload(payload?: GmailMimePart): string {
   };
 
   const plain = walk(payload, "text/plain");
-  if (plain.trim()) return plain;
+  if (plain.trim()) return decodeHtmlEntities(plain).replace(/\r\n?/g, "\n").trim();
 
   const html = walk(payload, "text/html");
   if (html.trim()) {
-    return html
-      .replace(/<style[\s\S]*?<\/style>/gi, " ")
-      .replace(/<script[\s\S]*?<\/script>/gi, " ")
-      .replace(/<[^>]+>/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
+    return htmlEmailToReadableText(html);
   }
 
   return decodeBase64Url(payload.body?.data);

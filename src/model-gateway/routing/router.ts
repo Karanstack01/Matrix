@@ -8,6 +8,7 @@ import type {
   ModelDescriptor,
   ProviderId,
 } from "../types";
+import { isCircuitOpen } from "./resilience";
 
 export interface ConfiguredProviderEntry {
   providerId: ProviderId;
@@ -30,6 +31,7 @@ export interface RoutingQuery {
   requiredResidencyZone?: string;
   allowCrossProviderFailover?: boolean;
   excludeProviderIds?: Set<ProviderId>;
+  circuitScopeKey?: string;
 }
 
 const SIMPLE_DAY_TO_DAY_TASKS = new Set([
@@ -92,7 +94,7 @@ function getIntelligentTierRank(
 }
 
 function isKnownFailingHealth(status?: string | null): boolean {
-  return Boolean(status && status !== "ok");
+  return Boolean(status && status !== "ok" && status !== "unknown");
 }
 
 export interface RouteCandidate {
@@ -145,6 +147,11 @@ export function selectModelRoutes(
     // Prefer real configured providers over mock fallback unless requested
     if (a.providerId === "mock" && b.providerId !== "mock") return 1;
     if (b.providerId === "mock" && a.providerId !== "mock") return -1;
+
+    // Prefer closed circuits before temporarily tripped open-circuit providers
+    const aCircuitOpen = isCircuitOpen(a.providerId, query.circuitScopeKey);
+    const bCircuitOpen = isCircuitOpen(b.providerId, query.circuitScopeKey);
+    if (aCircuitOpen !== bCircuitOpen) return aCircuitOpen ? 1 : -1;
 
     // Prefer verified/healthy or untested providers ahead of known-failing ones
     const aFail = isKnownFailingHealth(a.lastHealthStatus);

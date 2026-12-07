@@ -7,6 +7,117 @@ export interface RetryOptions {
   timeoutMs?: number;
   idempotent?: boolean;
   signal?: AbortSignal;
+  /** Skip multi-second sleeps on long 429 Retry-After so cross-provider failover triggers immediately. */
+  fastFailover?: boolean;
+  /** Optional tenant/user scoping key for circuit breaker isolation (falls back to providerId). */
+  circuitScopeKey?: string;
+}
+
+export type CircuitState = "closed" | "open" | "half_open";
+
+export interface CircuitSnapshot {
+  state: CircuitState;
+  consecutiveFailures: number;
+  openedAt?: number;
+  cooldownRemainingMs: number;
+  lastFailureMessage?: string;
+}
+
+const CIRCUIT_FAILURE_THRESHOLD = 3;
+const CIRCUIT_WINDOW_MS = 60_000;
+const CIRCUIT_COOLDOWN_MS = 25_000;
+
+interface CircuitRecord {
+  failures: number[];
+  openedAt?: number;
+  lastFailureMessage?: string;
+}
+
+const circuitStore = new Map<string, CircuitRecord>();
+
+export function getCircuitKey(providerId: string, scopeKey?: string): string {
+  return scopeKey ? `${scopeKey}:${providerId}` : providerId;
+}
+
+export function getProviderCircuitSnapshot(
+  providerId: string,
+  scopeKey?: string,
+  now = Date.now(),
+): CircuitSnapshot {
+  const rec = circuitStore.get(getCircuitKey(providerId, scopeKey));
+  if (!rec) {
+    return { state: "closed", consecutiveFailures: 0, cooldownRemainingMs: 0 };
+  }
+  const activeFailures = rec.failures.filter((ts) => now - ts <= CIRCUIT_WINDOW_MS);
+  if (rec.openedAt) {
+    const elapsed = now - rec.openedAt;
+    if (elapsed < CIRCUIT_COOLDOWN_MS) {
+      return {
+        state: "open",
+        consecutiveFailures: activeFailures.length,
+        openedAt: rec.openedAt,
+        cooldownRemainingMs: CIRCUIT_COOLDOWN_MS - elapsed,
+        lastFailureMessage: rec.lastFailureMessage,
+      };
+    }
+    return {
+      state: "half_open",
+      consecutiveFailures: activeFailures.length,
+      openedAt: rec.openedAt,
+      cooldownRemainingMs: 0,
+      lastFailureMessage: rec.lastFailureMessage,
+    };
+  }
+  return {
+    state: "closed",
+    consecutiveFailures: activeFailures.length,
+    cooldownRemainingMs: 0,
+    lastFailureMessage: rec.lastFailureMessage,
+  };
+}
+
+export function isCircuitOpen(providerId: string, scopeKey?: string): boolean {
+  return getProviderCircuitSnapshot(providerId, scopeKey).state === "open";
+}
+
+export function recordCircuitSuccess(providerId: string, scopeKey?: string): void {
+  circuitStore.delete(getCircuitKey(providerId, scopeKey));
+}
+
+export function recordCircuitFailure(
+  providerId: string,
+  err: unknown,
+  scopeKey?: string,
+  now = Date.now(),
+): void {
+  if (providerId === "mock") return;
+  if (err instanceof MatrixError && err.code === "TIMEOUT" && err.message.includes("cancelled")) {
+    return;
+  }
+  const key = getCircuitKey(providerId, scopeKey);
+  const existing = circuitStore.get(key) ?? { failures: [] };
+  const recent = existing.failures.filter((ts) => now - ts <= CIRCUIT_WINDOW_MS);
+  recent.push(now);
+  const msg = err instanceof Error ? err.message.slice(0, 180) : "Provider failure";
+
+  // Auth failures or >=3 consecutive transient failures open the circuit briefly so healthy fallbacks run first
+  const shouldOpen =
+    (err instanceof MatrixError && err.code === "INVALID_API_KEY") ||
+    recent.length >= CIRCUIT_FAILURE_THRESHOLD;
+
+  circuitStore.set(key, {
+    failures: recent,
+    openedAt: shouldOpen ? now : existing.openedAt,
+    lastFailureMessage: msg,
+  });
+}
+
+export function resetCircuitBreaker(providerId?: string, scopeKey?: string): void {
+  if (!providerId) {
+    circuitStore.clear();
+    return;
+  }
+  circuitStore.delete(getCircuitKey(providerId, scopeKey));
 }
 
 export function parseRetryAfterHeader(headerValue: string | null): number | undefined {
@@ -86,7 +197,7 @@ export function normalizeHttpProviderError(
       details: { providerId, status },
     });
   }
-  if (status >= 500 || status === 408) {
+  if (status >= 500 || status === 408 || status === 409 || status === 425) {
     return new MatrixError({
       code: "PROVIDER_UNAVAILABLE",
       message: `Provider "${providerId}" returned transient server error (HTTP ${status})${suffix}`,
@@ -153,10 +264,18 @@ export async function fetchWithResilience(
         throw matrixErr;
       }
 
+      if (options.fastFailover && matrixErr.retryAfterSeconds && matrixErr.retryAfterSeconds > 3) {
+        throw matrixErr;
+      }
+
       lastError = matrixErr;
-      const delayMs = matrixErr.retryAfterSeconds
+      const cap = matrixErr.retryAfterSeconds
         ? Math.min(matrixErr.retryAfterSeconds * 1000, maxDelayMs)
-        : Math.min(baseDelayMs * 2 ** attempt + Math.random() * 150, maxDelayMs);
+        : Math.min(baseDelayMs * 2 ** attempt, maxDelayMs);
+      // Full-jitter backoff avoids synchronized retry bursts while keeping failover responsive
+      const delayMs = matrixErr.retryAfterSeconds
+        ? cap
+        : Math.max(80, Math.round(cap * (0.5 + Math.random() * 0.5)));
 
       await sleep(delayMs, options.signal);
     } catch (err) {

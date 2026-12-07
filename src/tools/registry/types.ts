@@ -9,6 +9,11 @@ export interface ToolContext {
   conversationId?: string;
   approvedActionId?: string;
   confirmedByUser?: boolean;
+  flowMeta?: {
+    flowId: string;
+    flowRunId: string;
+    flowNodeId: string;
+  };
   userLocation?: {
     city?: string;
     lat?: number;
@@ -23,6 +28,7 @@ export interface ToolActionPreview {
   target: string;
   consequences: string[];
   payload: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
 }
 
 export interface MatrixTool<TInput = unknown, TOutput = unknown> {

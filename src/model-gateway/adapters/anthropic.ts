@@ -1,4 +1,4 @@
-import { KNOWN_MODELS } from "../capability-registry";
+import { findModelDescriptor, KNOWN_MODELS } from "../capability-registry";
 import { fetchWithResilience } from "../routing/resilience";
 import type {
   AdapterHealthCheck,
@@ -32,7 +32,36 @@ export class AnthropicAdapter implements ModelAdapter {
   }
 
   async listModels(): Promise<ModelDescriptor[]> {
-    return KNOWN_MODELS.anthropic;
+    try {
+      const res = await fetchWithResilience(
+        `${this.baseUrl}/models`,
+        {
+          method: "GET",
+          headers: {
+            "x-api-key": this.apiKey,
+            "anthropic-version": "2023-06-01",
+          },
+        },
+        this.providerId,
+        { maxRetries: 0, timeoutMs: 9000 },
+      );
+      const data = (await res.json()) as {
+        data?: Array<{ id: string; display_name?: string }>;
+      };
+      const items = (data.data ?? []).filter((m) => Boolean(m?.id));
+      if (items.length === 0) return KNOWN_MODELS.anthropic;
+      return items.map((m) => {
+        const known = KNOWN_MODELS.anthropic.find((k) => k.id === m.id);
+        if (known) return known;
+        const base = findModelDescriptor("anthropic", m.id)!;
+        return {
+          ...base,
+          displayName: m.display_name || m.id,
+        };
+      });
+    } catch {
+      return KNOWN_MODELS.anthropic;
+    }
   }
 
   private buildBody(request: ModelRequest, stream = false): Record<string, unknown> {
@@ -121,7 +150,7 @@ export class AnthropicAdapter implements ModelAdapter {
         body: JSON.stringify(this.buildBody(request, false)),
       },
       this.providerId,
-      { idempotent: request.idempotent ?? true, signal: request.signal },
+      { idempotent: request.idempotent ?? true, fastFailover: true, signal: request.signal },
     );
 
     const data = (await res.json()) as {
@@ -177,7 +206,7 @@ export class AnthropicAdapter implements ModelAdapter {
         body: JSON.stringify(this.buildBody(request, true)),
       },
       this.providerId,
-      { idempotent: request.idempotent ?? true, signal: request.signal },
+      { idempotent: request.idempotent ?? true, fastFailover: true, signal: request.signal },
     );
 
     if (!res.body) {
@@ -197,10 +226,13 @@ export class AnthropicAdapter implements ModelAdapter {
 
     while (true) {
       const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      if (done) {
+        buffer += decoder.decode();
+      } else {
+        buffer += decoder.decode(value, { stream: true });
+      }
       const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
+      buffer = done ? "" : (lines.pop() ?? "");
 
       for (const rawLine of lines) {
         const line = rawLine.trim();
@@ -238,6 +270,7 @@ export class AnthropicAdapter implements ModelAdapter {
           throw new Error(streamErrMsg);
         }
       }
+      if (done) break;
     }
 
     yield {
@@ -253,7 +286,6 @@ export class AnthropicAdapter implements ModelAdapter {
   async healthCheck(): Promise<AdapterHealthCheck> {
     const start = Date.now();
     try {
-      // Lightweight single-token ping for Anthropic API key validation
       const res = await fetchWithResilience(
         `${this.baseUrl}/messages`,
         {
@@ -270,17 +302,52 @@ export class AnthropicAdapter implements ModelAdapter {
           }),
         },
         this.providerId,
-        { maxRetries: 0, timeoutMs: 10000 },
+        { maxRetries: 0, timeoutMs: 12000 },
       );
-      return { ok: res.ok, latencyMs: Date.now() - start };
+      const data = (await res.json().catch(() => ({}))) as {
+        model?: string;
+        usage?: { input_tokens?: number; output_tokens?: number };
+      };
+      const remReq = res.headers.get("anthropic-ratelimit-requests-remaining") ?? undefined;
+      const remTok = res.headers.get("anthropic-ratelimit-tokens-remaining") ?? undefined;
+      const rstReq = res.headers.get("anthropic-ratelimit-requests-reset") ?? undefined;
+      return {
+        ok: res.ok,
+        latencyMs: Date.now() - start,
+        modelTested: data.model || this.defaultModel,
+        keyValid: true,
+        inferenceOk: true,
+        ...(remReq || remTok || rstReq
+          ? {
+              rateLimit: {
+                remainingRequests: remReq,
+                remainingTokens: remTok,
+                resetRequests: rstReq,
+              },
+            }
+          : {}),
+        ...(data.usage
+          ? {
+              sampleUsage: {
+                inputTokens: data.usage.input_tokens,
+                outputTokens: data.usage.output_tokens,
+              },
+            }
+          : {}),
+        message: `Verified key & live inference on ${data.model || this.defaultModel}`,
+      };
     } catch (err) {
+      const errCode =
+        err instanceof Error && "code" in err
+          ? String((err as { code: unknown }).code)
+          : "PROVIDER_UNAVAILABLE";
       return {
         ok: false,
         latencyMs: Date.now() - start,
-        errorCode:
-          err instanceof Error && "code" in err
-            ? String((err as { code: unknown }).code)
-            : "PROVIDER_UNAVAILABLE",
+        modelTested: this.defaultModel,
+        keyValid: errCode !== "INVALID_API_KEY",
+        inferenceOk: false,
+        errorCode: errCode,
         message: err instanceof Error ? err.message : "Health check failed",
       };
     }

@@ -82,6 +82,19 @@ export interface AdapterHealthCheck {
   latencyMs?: number;
   errorCode?: string;
   message?: string;
+  modelTested?: string;
+  keyValid?: boolean;
+  inferenceOk?: boolean;
+  availableModelsCount?: number;
+  rateLimit?: {
+    remainingRequests?: string;
+    remainingTokens?: string;
+    resetRequests?: string;
+  };
+  sampleUsage?: {
+    inputTokens?: number;
+    outputTokens?: number;
+  };
 }
 
 export interface ModelAdapter {

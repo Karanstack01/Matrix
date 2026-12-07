@@ -107,7 +107,7 @@ export async function authorizeAndExecuteTool<TInput, TOutput>(
       : perm?.policy ?? DEFAULT_POLICY_BY_RISK[tool.risk];
 
   if (effectivePolicy === "ask" && !context.confirmedByUser) {
-    const preview = tool.buildPreview
+    const basePreview = tool.buildPreview
       ? tool.buildPreview(input)
       : {
           title: `Confirm ${tool.name}`,
@@ -116,6 +116,15 @@ export async function authorizeAndExecuteTool<TInput, TOutput>(
           consequences: [`Executes ${tool.risk} operation ${tool.name}`],
           payload: input as Record<string, unknown>,
         };
+    const preview = context.flowMeta
+      ? {
+          ...basePreview,
+          metadata: {
+            ...(basePreview.metadata ?? {}),
+            ...context.flowMeta,
+          },
+        }
+      : basePreview;
 
     const approval = await createPendingApproval({
       auth: context.auth,

@@ -133,9 +133,25 @@ export function classifyIntentDeterministically(
   let risk: IntentClassification["risk"] = "low";
   let isSeparableMultiAgent = false;
 
-  const hasEmailIntent = /\b(gmail|email|emails|inbox|thread|reply to|unread|unanswered|draft .* email)\b/i.test(lower);
-  const hasCalendarIntent = /\b(calendar|schedule|meeting|meetings|overlap|focus time|slot|rsvp|agenda)\b/i.test(lower);
-  const hasDriveIntent = /\b(google drive|my drive|drive files?|gdrive|google doc|google sheet)\b/i.test(lower);
+  const hasEmailRef = /@(?:email|gmail|mail)\b/i.test(lower);
+  const hasCalendarRef = /@(?:calendar|meetings?|schedule|events?)\b/i.test(lower);
+  const hasDriveRef = /@(?:drive|gdrive|docs?|sheets?)\b/i.test(lower);
+
+  const hasEmailIntent =
+    hasEmailRef ||
+    /\b(gmail|e-?mails?|mails?|inbox|unread|unanswered|awaiting reply|sent mail|mail from|email from|emails from|reply to .* (?:email|mail|thread|message)|draft .* (?:email|mail|reply)|check .* messages)\b/i.test(
+      lower,
+    );
+  const hasCalendarIntent =
+    hasCalendarRef ||
+    /\b(calendar|schedule|meetings?|events?|appointments?|standups?|huddles?|overlaps?|focus time|slots?|rsvp|agenda|free time|am i free|am i busy|book (?:a )?(?:meeting|call|slot)|reschedule|postpone|move (?:the |my )?(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)\s+)?(?:meeting|call|event|sync|appointment|standup)|cancel (?:the |my )?(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)\s+)?(?:meeting|call|event|sync|appointment|standup)|set up (?:a )?(?:meeting|call|sync)|call with [a-z]|(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)\s+)sync)\b/i.test(
+      lower,
+    );
+  const hasDriveIntent =
+    hasDriveRef ||
+    /\b(google drive|my drive|drive files?|gdrive|in drive|from drive|to drive|search drive|google docs?|google sheets?|spreadsheets?)\b/i.test(
+      lower,
+    );
 
   if (hasEmailIntent || hasCalendarIntent || hasDriveIntent) {
     freshness = "live";
@@ -143,12 +159,14 @@ export function classifyIntentDeterministically(
       taskType = "email";
       specialistAgent = options?.explicitAgent ?? "email";
       const explicitSend =
-        /\b(send an? email|send (?:this|the|my|a)?\s*(?:reply|email|mail)|compose and send|email .* to\b)\b/i.test(lower) &&
-        !/\b(without sending|don'?t send|do not send|did .* send|has .* sent)\b/i.test(lower);
+        /\b(send (?:an? )?(?:e-?mail|mail|reply)|compose and send|e-?mail .* to\b|reply to .* saying|write and send)\b/i.test(
+          lower,
+        ) && !/\b(without sending|don'?t send|do not send|did .* send|has .* sent)\b/i.test(lower);
       if (explicitSend) {
+        tools.add("gmail_search");
         tools.add("gmail_send");
         risk = "high";
-      } else if (/\bdraft\b/i.test(lower)) {
+      } else if (/\b(draft|compose|prepare (?:a )?(?:reply|response|email))\b/i.test(lower)) {
         tools.add("gmail_search");
         tools.add("gmail_draft");
         risk = "medium";
@@ -169,11 +187,12 @@ export function classifyIntentDeterministically(
         tools.add("calendar_list");
         tools.add("calendar_update");
         risk = "high";
-      } else if (/\b(create|book|schedule a meeting)\b/i.test(lower)) {
+      } else if (/\b(create|book|set up (?:a )?(?:meeting|call)|schedule (?:a |an )?(?:meeting|call|event))\b/i.test(lower)) {
         tools.add("calendar_list");
         tools.add("calendar_create");
         risk = "high";
-      } else if (/\b(available|availability|slot|free)\b/i.test(lower)) {
+      } else if (/\b(available|availability|slot|free time|am i free|open slot)\b/i.test(lower)) {
+        tools.add("calendar_list");
         tools.add("calendar_availability");
       } else {
         if (/\b(which calendars|my calendars|list calendars|subscribed calendars)\b/i.test(lower)) {
@@ -187,10 +206,10 @@ export function classifyIntentDeterministically(
         tools.add("drive_search");
         tools.add("drive_delete_file");
         risk = "high";
-      } else if (/\b(create|upload|new\s+(?:google\s+)?(?:doc|document|file|folder))\b/i.test(lower)) {
+      } else if (/\b(create|upload|save (?:to|in) drive|new\s+(?:google\s+)?(?:doc|document|file|folder))\b/i.test(lower)) {
         tools.add("drive_search");
         tools.add("drive_create_file");
-      } else if (/\b(read|summarize|open|contents?|info)\b/i.test(lower)) {
+      } else if (/\b(read|summarize|open|contents?|what'?s in|prepare|reference|check|info)\b/i.test(lower)) {
         tools.add("drive_search");
         tools.add("drive_read_file");
       } else {

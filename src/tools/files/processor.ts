@@ -17,6 +17,7 @@ export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
 const ALLOWED_EXTENSIONS = new Set([
   ".txt",
   ".md",
+  ".html",
   ".csv",
   ".json",
   ".xlsx",
@@ -105,31 +106,66 @@ export async function extractTextFromFileBuffer(
     return { status: "ready", text: buffer.toString("utf8") };
   }
 
+  if (ext === ".html") {
+    const plain = buffer
+      .toString("utf8")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return { status: "ready", text: plain };
+  }
+
   if (ext === ".json") {
     const raw = buffer.toString("utf8");
-    const parsed = JSON.parse(raw);
-    return { status: "ready", text: JSON.stringify(parsed, null, 2) };
+    try {
+      const parsed = JSON.parse(raw);
+      return { status: "ready", text: JSON.stringify(parsed, null, 2) };
+    } catch {
+      return {
+        status: "failed",
+        text: "",
+        note: "Invalid JSON syntax; file stored without structured JSON indexing.",
+      };
+    }
   }
 
   if (ext === ".xlsx") {
-    const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(buffer as unknown as ArrayBuffer);
-    const lines: string[] = [];
-    wb.eachSheet((sheet) => {
-      lines.push(`## Sheet: ${sheet.name}`);
-      sheet.eachRow((row) => {
-        const vals = (row.values as unknown[])
-          .slice(1)
-          .map((v) => (v === null || v === undefined ? "" : String(v)));
-        lines.push(vals.join(" | "));
+    try {
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(buffer as unknown as ArrayBuffer);
+      const lines: string[] = [];
+      wb.eachSheet((sheet) => {
+        lines.push(`## Sheet: ${sheet.name}`);
+        sheet.eachRow((row) => {
+          const vals = (row.values as unknown[])
+            .slice(1)
+            .map((v) => (v === null || v === undefined ? "" : String(v)));
+          lines.push(vals.join(" | "));
+        });
       });
-    });
-    return { status: "ready", text: lines.join("\n") };
+      return { status: "ready", text: lines.join("\n") };
+    } catch {
+      return {
+        status: "failed",
+        text: "",
+        note: "Spreadsheet could not be parsed (corrupt or password-protected .xlsx).",
+      };
+    }
   }
 
   if (ext === ".docx") {
-    const res = await mammoth.extractRawText({ buffer });
-    return { status: "ready", text: res.value.trim() };
+    try {
+      const res = await mammoth.extractRawText({ buffer });
+      return { status: "ready", text: res.value.trim() };
+    } catch {
+      return {
+        status: "failed",
+        text: "",
+        note: "Word document could not be parsed (corrupt or unsupported .docx).",
+      };
+    }
   }
 
   if (ext === ".pdf") {
@@ -199,48 +235,52 @@ export async function ingestUploadedFile(
 
   const env = getEnv();
   const userDir = path.join(env.resolvedStorageDir, ctx.tenantId, ctx.userId);
-  await fs.mkdir(userDir, { recursive: true });
-
   const checksum = sha256Hex(params.buffer);
   const storedName = `${Date.now()}_${checksum.slice(0, 12)}_${safeName}`;
   const storagePath = path.join(userDir, storedName);
-  await fs.writeFile(storagePath, params.buffer);
-
   const extraction = await extractTextFromFileBuffer(safeName, params.buffer);
 
-  const fileRecord = await prisma.fileRecord.create({
-    data: {
-      tenantId: ctx.tenantId,
-      userId: ctx.userId,
-      projectId: params.projectId ?? null,
-      originalName: safeName,
-      mimeType: params.mimeType || "application/octet-stream",
-      sizeBytes: params.buffer.length,
-      storagePath,
-      checksumSha256: checksum,
-      extractedText: extraction.text || null,
-      extractionStatus: extraction.status,
-      extractionNote: extraction.note ?? null,
-    },
-  });
+  await fs.mkdir(userDir, { recursive: true });
+  await fs.writeFile(storagePath, params.buffer);
 
-  if (extraction.status === "ready" && extraction.text) {
-    const chunks = chunkTextDeterministically(extraction.text);
-    if (chunks.length > 0) {
-      await prisma.fileChunk.createMany({
-        data: chunks.map((c) => ({
-          fileId: fileRecord.id,
-          tenantId: ctx.tenantId,
-          userId: ctx.userId,
-          chunkIndex: c.chunkIndex,
-          content: c.content,
-          tokenCount: c.tokenCount,
-        })),
-      });
+  try {
+    const fileRecord = await prisma.fileRecord.create({
+      data: {
+        tenantId: ctx.tenantId,
+        userId: ctx.userId,
+        projectId: params.projectId ?? null,
+        originalName: safeName,
+        mimeType: params.mimeType || "application/octet-stream",
+        sizeBytes: params.buffer.length,
+        storagePath,
+        checksumSha256: checksum,
+        extractedText: extraction.text || null,
+        extractionStatus: extraction.status,
+        extractionNote: extraction.note ?? null,
+      },
+    });
+
+    if (extraction.status === "ready" && extraction.text) {
+      const chunks = chunkTextDeterministically(extraction.text);
+      if (chunks.length > 0) {
+        await prisma.fileChunk.createMany({
+          data: chunks.map((c) => ({
+            fileId: fileRecord.id,
+            tenantId: ctx.tenantId,
+            userId: ctx.userId,
+            chunkIndex: c.chunkIndex,
+            content: c.content,
+            tokenCount: c.tokenCount,
+          })),
+        });
+      }
     }
-  }
 
-  return fileRecord;
+    return fileRecord;
+  } catch (err) {
+    await fs.unlink(storagePath).catch(() => undefined);
+    throw err;
+  }
 }
 
 export async function searchUserFileChunks(

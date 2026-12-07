@@ -1,4 +1,4 @@
-import { KNOWN_MODELS } from "../capability-registry";
+import { findModelDescriptor, KNOWN_MODELS } from "../capability-registry";
 import { fetchWithResilience } from "../routing/resilience";
 import type {
   AdapterHealthCheck,
@@ -77,7 +77,56 @@ export class OpenAIAdapter implements ModelAdapter {
   }
 
   async listModels(): Promise<ModelDescriptor[]> {
-    return KNOWN_MODELS[this.providerId] ?? KNOWN_MODELS.openai;
+    try {
+      const res = await fetchWithResilience(
+        `${this.baseUrl}/models`,
+        {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${this.apiKey}`,
+            ...this.extraHeaders,
+          },
+        },
+        this.providerId,
+        { maxRetries: 0, timeoutMs: 9000 },
+      );
+      const data = (await res.json()) as {
+        data?: Array<{
+          id: string;
+          owned_by?: string;
+          context_window?: number;
+          active?: boolean;
+        }>;
+      };
+      const items = (data.data ?? []).filter((m) => Boolean(m?.id));
+      if (items.length === 0) {
+        return KNOWN_MODELS[this.providerId] ?? KNOWN_MODELS.openai;
+      }
+
+      const excludedPattern =
+        /\b(whisper|tts|dall-e|embedding|moderation|babbage|davinci|llama-guard|prompt-guard|playai|realtime|transcribe|sora|audio-preview)\b/i;
+
+      const chatItems = items.filter((m) => m.active !== false && !excludedPattern.test(m.id));
+      const usable = chatItems.length > 0 ? chatItems : items;
+
+      return usable.map((m) => {
+        const known = KNOWN_MODELS[this.providerId]?.find((k) => k.id === m.id);
+        if (known) {
+          return {
+            ...known,
+            ...(typeof m.context_window === "number" ? { contextWindow: m.context_window } : {}),
+          };
+        }
+        const desc = findModelDescriptor(this.providerId, m.id)!;
+        return {
+          ...desc,
+          displayName: m.owned_by ? `${m.id} (${m.owned_by})` : m.id,
+          ...(typeof m.context_window === "number" ? { contextWindow: m.context_window } : {}),
+        };
+      });
+    } catch {
+      return KNOWN_MODELS[this.providerId] ?? KNOWN_MODELS.openai;
+    }
   }
 
   async generate(request: ModelRequest): Promise<ModelResponse> {
@@ -117,7 +166,7 @@ export class OpenAIAdapter implements ModelAdapter {
         body: JSON.stringify(payload),
       },
       this.providerId,
-      { idempotent: request.idempotent ?? true, signal: request.signal },
+      { idempotent: request.idempotent ?? true, fastFailover: true, signal: request.signal },
     );
 
     const data = (await res.json()) as {
@@ -194,7 +243,7 @@ export class OpenAIAdapter implements ModelAdapter {
         body: JSON.stringify(payload),
       },
       this.providerId,
-      { idempotent: request.idempotent ?? true, signal: request.signal },
+      { idempotent: request.idempotent ?? true, fastFailover: true, signal: request.signal },
     );
 
     if (!res.body) {
@@ -214,10 +263,13 @@ export class OpenAIAdapter implements ModelAdapter {
 
     while (true) {
       const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      if (done) {
+        buffer += decoder.decode();
+      } else {
+        buffer += decoder.decode(value, { stream: true });
+      }
       const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
+      buffer = done ? "" : (lines.pop() ?? "");
 
       for (const rawLine of lines) {
         const line = rawLine.trim();
@@ -256,6 +308,7 @@ export class OpenAIAdapter implements ModelAdapter {
           throw new Error(streamErrMsg);
         }
       }
+      if (done) break;
     }
 
     yield {
@@ -271,27 +324,101 @@ export class OpenAIAdapter implements ModelAdapter {
   async healthCheck(): Promise<AdapterHealthCheck> {
     const start = Date.now();
     try {
-      const res = await fetchWithResilience(
-        `${this.baseUrl}/models`,
-        {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${this.apiKey}`,
-            ...this.extraHeaders,
+      const [completionRes, modelsRes] = await Promise.allSettled([
+        fetchWithResilience(
+          `${this.baseUrl}/chat/completions`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${this.apiKey}`,
+              ...this.extraHeaders,
+            },
+            body: JSON.stringify({
+              model: this.defaultModel,
+              max_tokens: 1,
+              temperature: 0,
+              messages: [{ role: "user", content: "ping" }],
+            }),
           },
-        },
-        this.providerId,
-        { maxRetries: 0, timeoutMs: 10000 },
-      );
+          this.providerId,
+          { maxRetries: 0, timeoutMs: 12000 },
+        ),
+        fetchWithResilience(
+          `${this.baseUrl}/models`,
+          {
+            method: "GET",
+            headers: {
+              Authorization: `Bearer ${this.apiKey}`,
+              ...this.extraHeaders,
+            },
+          },
+          this.providerId,
+          { maxRetries: 0, timeoutMs: 8000 },
+        ),
+      ]);
+
+      let availableModelsCount: number | undefined;
+      if (modelsRes.status === "fulfilled" && modelsRes.value.ok) {
+        try {
+          const mJson = (await modelsRes.value.json()) as { data?: unknown[] };
+          if (Array.isArray(mJson.data)) availableModelsCount = mJson.data.length;
+        } catch {
+          // ignore non-standard /models response
+        }
+      }
+
+      if (completionRes.status === "rejected") {
+        throw completionRes.reason;
+      }
+
+      const res = completionRes.value;
+      const bodyJson = (await res.json().catch(() => ({}))) as {
+        model?: string;
+        usage?: { prompt_tokens?: number; completion_tokens?: number };
+      };
+      const remReq = res.headers.get("x-ratelimit-remaining-requests") ?? undefined;
+      const remTok = res.headers.get("x-ratelimit-remaining-tokens") ?? undefined;
+      const rstReq = res.headers.get("x-ratelimit-reset-requests") ?? undefined;
+
       return {
-        ok: res.ok,
+        ok: true,
         latencyMs: Date.now() - start,
+        modelTested: bodyJson.model || this.defaultModel,
+        keyValid: true,
+        inferenceOk: true,
+        availableModelsCount,
+        ...(remReq || remTok || rstReq
+          ? {
+              rateLimit: {
+                remainingRequests: remReq,
+                remainingTokens: remTok,
+                resetRequests: rstReq,
+              },
+            }
+          : {}),
+        ...(bodyJson.usage
+          ? {
+              sampleUsage: {
+                inputTokens: bodyJson.usage.prompt_tokens,
+                outputTokens: bodyJson.usage.completion_tokens,
+              },
+            }
+          : {}),
+        message: `Verified key & live inference on ${bodyJson.model || this.defaultModel}`,
       };
     } catch (err) {
+      const errCode =
+        err instanceof Error && "code" in err
+          ? String((err as { code: unknown }).code)
+          : "PROVIDER_UNAVAILABLE";
       return {
         ok: false,
         latencyMs: Date.now() - start,
-        errorCode: err instanceof Error && "code" in err ? String((err as { code: unknown }).code) : "PROVIDER_UNAVAILABLE",
+        modelTested: this.defaultModel,
+        keyValid: errCode !== "INVALID_API_KEY",
+        inferenceOk: false,
+        errorCode: errCode,
         message: err instanceof Error ? err.message : "Health check failed",
       };
     }

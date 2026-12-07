@@ -301,7 +301,7 @@ function PersistentWorkspaceChrome({ children }: { children: ReactNode }) {
     <div className="matrix-workspace-root flex h-screen overflow-hidden bg-[#080c09] text-[#eef4ec]">
       {/* Persistent Collapsible & Grouped Desktop Sidebar */}
       <aside
-        className={`hidden h-full shrink-0 flex-col overflow-hidden border-r border-[#243227] bg-[#0e150f] lg:flex ${
+        className={`matrix-glass hidden h-full shrink-0 flex-col overflow-hidden border-r border-[#243227]/80 bg-[#0e150f]/75 backdrop-blur-xl lg:flex ${
           sidebarCollapsed ? "w-[72px] px-2.5 py-3" : "w-64 px-4 py-3.5"
         }`}
       >
@@ -469,7 +469,7 @@ function PersistentWorkspaceChrome({ children }: { children: ReactNode }) {
 
       {/* Main Content */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="relative z-30 flex h-14 shrink-0 items-center justify-between border-b border-[#243227] bg-[#0b100d]/95 px-4 backdrop-blur-md lg:px-6">
+        <header className="matrix-glass relative z-30 flex h-14 shrink-0 items-center justify-between border-b border-[#243227]/80 bg-[#0b100d]/72 px-4 backdrop-blur-xl lg:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <button
               onClick={() => setMobileOpen(!mobileOpen)}
@@ -551,7 +551,7 @@ function PersistentWorkspaceChrome({ children }: { children: ReactNode }) {
               </button>
 
               {profileMenuOpen && (
-                <div className="matrix-popover-enter absolute right-0 z-50 mt-2 w-64 overflow-hidden rounded-xl border border-[#2e4031] bg-[#101812] p-2 shadow-2xl">
+                <div className="matrix-popover-enter matrix-glass-card absolute right-0 z-50 mt-2 w-64 overflow-hidden rounded-xl border border-[#2e4031]/80 bg-[#101812]/88 p-2 shadow-2xl backdrop-blur-xl">
                   <div className="border-b border-[#223025] px-3 py-2.5">
                     <div className="truncate text-xs font-bold text-white">
                       {user?.name || "Workspace User"}

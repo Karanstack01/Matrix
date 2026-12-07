@@ -21,7 +21,8 @@
 html { scroll-behavior: smooth; scroll-padding-top: 84px; }
 body { margin: 0; min-width: 320px; overflow-x: hidden; background: #080c09; color: #eef4ec; }
 ::selection { color: #091009; background: #c6f879; }
-:focus-visible { outline: 2px solid var(--acid); outline-offset: 3px; }
+:focus:not(:focus-visible) { outline: none; }
+:focus-visible { outline: 2px solid var(--acid); outline-offset: 2px; }
 
 /* Zero-lag touch & pointer responsiveness */
 button, a, [role="button"], select, summary {
@@ -118,10 +119,126 @@ button:not(:disabled), a[href] {
 }
 
 .matrix-os-badge {
-  background-color: #132016 !important;
-  border-color: rgba(198, 248, 121, 0.24) !important;
+  background-color: rgba(19, 32, 22, 0.72) !important;
+  backdrop-filter: blur(10px);
+  border-color: rgba(198, 248, 121, 0.28) !important;
   color: #c6f879 !important;
-  transition: opacity 180ms ease, transform 180ms ease;
+  transition: opacity 180ms ease, transform 180ms ease, border-color 180ms ease;
+}
+
+/* ============================================================================
+   MATRIX Animated Concentric Circle Orb (replaces generic robot/bot icon)
+   ============================================================================ */
+.matrix-orb {
+  background: radial-gradient(circle at 32% 24%, #253827 0%, #101912 58%, #070b08 100%);
+  border: 1px solid rgba(198, 248, 121, 0.34);
+  box-shadow:
+    inset 0 2px 6px rgba(255, 255, 255, 0.16),
+    inset 0 -4px 10px rgba(0, 0, 0, 0.65),
+    0 4px 16px rgba(0, 0, 0, 0.35),
+    0 0 18px rgba(198, 248, 121, 0.2);
+  overflow: hidden;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 240ms ease, border-color 240ms ease;
+}
+
+.matrix-orb-glass {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: linear-gradient(
+    138deg,
+    rgba(255, 255, 255, 0.22) 0%,
+    rgba(255, 255, 255, 0.04) 36%,
+    transparent 62%
+  );
+  pointer-events: none;
+}
+
+.matrix-orb-ring-outer {
+  transform-origin: 32px 32px;
+  animation: matrix-orb-spin 11s linear infinite;
+}
+
+.matrix-orb-ring-mid {
+  transform-origin: 32px 32px;
+  animation: matrix-orb-spin-rev 8s linear infinite;
+}
+
+.matrix-orb-ring-inner {
+  transform-origin: 32px 32px;
+  animation: matrix-orb-breathe 3.2s ease-in-out infinite;
+}
+
+.matrix-orb-core {
+  transform-origin: 32px 32px;
+  animation: matrix-orb-breathe 2.4s ease-in-out infinite;
+}
+
+.matrix-orb-active {
+  border-color: rgba(198, 248, 121, 0.72);
+  box-shadow:
+    inset 0 2px 6px rgba(255, 255, 255, 0.22),
+    0 4px 20px rgba(0, 0, 0, 0.38),
+    0 0 26px rgba(198, 248, 121, 0.44);
+}
+
+.matrix-orb-active .matrix-orb-ring-outer {
+  animation-duration: 3.4s;
+}
+
+.matrix-orb-active .matrix-orb-ring-mid {
+  animation-duration: 2.6s;
+}
+
+.matrix-orb-active .matrix-orb-ring-inner,
+.matrix-orb-active .matrix-orb-core {
+  animation-duration: 1.2s;
+}
+
+/* ============================================================================
+   MATRIX Glassmorphism Surfaces & Ambient Mesh Depth
+   ============================================================================ */
+.matrix-workspace-root {
+  background-color: #080c09;
+  background-image:
+    radial-gradient(62% 52% at 12% 0%, rgba(122, 204, 90, 0.085), transparent 65%),
+    radial-gradient(50% 45% at 92% 100%, rgba(198, 248, 121, 0.055), transparent 65%);
+}
+
+html[data-theme="light"] .matrix-workspace-root {
+  background-color: #edf2eb !important;
+  background-image:
+    radial-gradient(64% 55% at 10% 0%, rgba(139, 195, 68, 0.14), transparent 65%),
+    radial-gradient(52% 48% at 92% 100%, rgba(47, 108, 58, 0.08), transparent 65%) !important;
+}
+
+.matrix-glass {
+  background: rgba(15, 23, 17, 0.68);
+  backdrop-filter: blur(20px) saturate(155%);
+  -webkit-backdrop-filter: blur(20px) saturate(155%);
+  border-color: rgba(198, 248, 121, 0.14);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 10px 30px rgba(0, 0, 0, 0.28);
+}
+
+.matrix-glass-card {
+  background: rgba(16, 24, 18, 0.66);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.055),
+    0 8px 26px rgba(0, 0, 0, 0.24);
+}
+
+html[data-theme="light"] .matrix-glass,
+html[data-theme="light"] .matrix-glass-card {
+  background: rgba(248, 251, 246, 0.74) !important;
+  backdrop-filter: blur(20px) saturate(165%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(165%) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 8px 28px rgba(17, 26, 19, 0.065) !important;
 }
 
 /* ============================================================================
@@ -250,11 +367,27 @@ button:not(:disabled), a[href] {
   50% { box-shadow: 0 0 0 7px rgba(100, 166, 103, 0.03); }
 }
 
+@keyframes matrix-orb-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes matrix-orb-spin-rev {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+
+@keyframes matrix-orb-breathe {
+  0%, 100% { opacity: 0.78; transform: scale(0.95); }
+  50% { opacity: 1; transform: scale(1.06); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .matrix-workspace-root *,
   .matrix-brand-badge,
   .matrix-brand-badge::after,
   .matrix-brand-svg,
+  .matrix-orb *,
   .matrix-page-enter,
   .matrix-popover-enter,
   .matrix-modal-enter,
@@ -305,81 +438,106 @@ html[data-theme="light"] .matrix-workspace-root .matrix-brand-dot {
   color: #499728 !important;
 }
 
-/* Primary backgrounds & main canvas */
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#080c09\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#0b110d\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#0b100d\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#0b100d\]\/95,
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#0c130e\] {
-  background-color: #edf1eb !important;
+/* Primary backgrounds & main canvas (includes all Tailwind /opacity modifiers) */
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#08"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#0b11"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#0b10"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#0c13"] {
+  background-color: rgba(236, 242, 234, 0.88) !important;
 }
 
-/* Sidebar, elevated cards & modals */
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#0e150f\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#0e1510\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#0d130f\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#0d140f\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#101711\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#101712\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#101812\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#111913\] {
-  background-color: #f8faf6 !important;
+/* Sidebar, elevated cards & modals -> subtle frosted botanical glass */
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#0d"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#0e"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#10"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#11"] {
+  background-color: rgba(251, 253, 249, 0.82) !important;
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 6px 22px rgba(17, 26, 19, 0.055);
 }
 
-/* Inputs, code blocks, inner panels */
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#090e0a\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#0a0f0b\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#0a100c\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#0c120d\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#0c130d\] {
-  background-color: #e6ede4 !important;
+/* Inputs, code blocks, Check Available Models, and inner panels */
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#09"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#0a"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#0b12"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#0c12"] {
+  background-color: rgba(232, 240, 230, 0.88) !important;
+  color: #111a13 !important;
 }
 
-/* Secondary buttons, prompt pills, subtle filled rows (exhaustive across workspace) */
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#121a14\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#121b14\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#121d14\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#131d15\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#141d16\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#141e16\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#141f16\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#151e17\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#152117\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#161e17\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#162018\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#162118\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#172319\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#182319\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#18251a\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#1a241b\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#1a261c\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#1a281d\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#1b261d\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#1b271d\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#1b291d\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#1c1f1c\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#1d2b1f\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#1e2a20\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#1e2d20\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#1e3121\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#233425\] {
-  background-color: #e4ede2 !important;
+/* Outside-month calendar days stay softly distinct rather than grey */
+html[data-theme="light"] .matrix-workspace-root .opacity-65 {
+  opacity: 0.88;
+  background-color: rgba(235, 241, 233, 0.72) !important;
 }
 
-/* Light-mode secondary action buttons that lacked an explicit border class */
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#1c291e\] {
-  background-color: #dce8d9 !important;
-  box-shadow: inset 0 0 0 1px #bfd1bd;
+/* Secondary buttons, prompt pills, subtle glass rows (covers every #12..#1e + /opacity variant) */
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#12"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#13"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#14"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#15"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#16"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#17"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#18"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#1a"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#1b"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#1c"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#1d"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#1e"] {
+  background-color: rgba(240, 247, 238, 0.84) !important;
+  backdrop-filter: blur(12px) saturate(145%);
+  -webkit-backdrop-filter: blur(12px) saturate(145%);
+  color: #111a13 !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 1px 4px rgba(17, 26, 19, 0.04);
 }
 
-/* Active pills & user chat message bubbles */
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#213123\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#243627\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#253527\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#293b2c\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#2a422d\],
-html[data-theme="light"] .matrix-workspace-root .bg-\[\#344937\] {
-  background-color: #d4e5d1 !important;
+/* Light-mode secondary buttons with subtle border ring */
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#1c291e\],
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#0b120d\] {
+  background-color: rgba(235, 244, 233, 0.88) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), inset 0 0 0 1px #b6cab4 !important;
+  color: #111a13 !important;
+}
+
+/* Active pills, Glass selection tiles & user chat message bubbles */
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#21"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#23"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#24"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#25"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#29"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#2a"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#34"] {
+  background-color: rgba(212, 231, 209, 0.88) !important;
+  color: #111a13 !important;
+}
+
+/* Advanced Dark Theme Glassmorphism for secondary buttons & elevated interactive elements */
+html:not([data-theme="light"]) .matrix-workspace-root button[class*="border-"],
+html:not([data-theme="light"]) .matrix-workspace-root a[class*="border-"] {
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 2px 10px rgba(0, 0, 0, 0.18);
+}
+
+html:not([data-theme="light"]) .matrix-workspace-root button[class*="border-"]:not(:disabled):hover,
+html:not([data-theme="light"]) .matrix-workspace-root a[class*="border-"]:hover {
+  transform: translateY(-1px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 16px rgba(0, 0, 0, 0.28);
+}
+
+html[data-theme="light"] .matrix-workspace-root button[class*="border-"]:not(:disabled):hover,
+html[data-theme="light"] .matrix-workspace-root a[class*="border-"]:hover {
+  transform: translateY(-1px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 6px 16px rgba(17, 26, 19, 0.09);
+}
+
+/* Keep Orb Shadow Crisp in Light Mode */
+html[data-theme="light"] .matrix-orb {
+  box-shadow:
+    inset 0 2px 6px rgba(255, 255, 255, 0.18),
+    inset 0 -3px 8px rgba(0, 0, 0, 0.55),
+    0 4px 12px rgba(17, 26, 19, 0.16);
 }
 
 /* Hover backgrounds — fixes black hover states in Sidebar, History, Popovers & Ctrl+K */
@@ -571,22 +729,35 @@ html[data-theme="light"] .matrix-workspace-root input::placeholder,
 html[data-theme="light"] .matrix-workspace-root textarea::placeholder {
   color: #5b725e !important;
 }
-html[data-theme="light"] .matrix-workspace-root .bg-amber-950,
-html[data-theme="light"] .matrix-workspace-root .bg-amber-950\/30,
-html[data-theme="light"] .matrix-workspace-root .bg-amber-950\/50 {
-  background-color: #fef3c7 !important;
+html[data-theme="light"] .matrix-workspace-root [class*="bg-amber-950"] {
+  background-color: rgba(254, 243, 199, 0.92) !important;
+}
+html[data-theme="light"] .matrix-workspace-root [class*="bg-emerald-950"] {
+  background-color: rgba(209, 250, 229, 0.9) !important;
+}
+html[data-theme="light"] .matrix-workspace-root [class*="bg-sky-950"] {
+  background-color: rgba(224, 242, 254, 0.9) !important;
 }
 html[data-theme="light"] .matrix-workspace-root .text-amber-100,
+html[data-theme="light"] .matrix-workspace-root .text-amber-200,
 html[data-theme="light"] .matrix-workspace-root .text-amber-300,
+html[data-theme="light"] .matrix-workspace-root .text-amber-400,
 html[data-theme="light"] .matrix-workspace-root .text-amber-100\/80 {
   color: #92400e !important;
 }
-html[data-theme="light"] .matrix-workspace-root .bg-rose-950,
-html[data-theme="light"] .matrix-workspace-root .bg-rose-950\/30,
-html[data-theme="light"] .matrix-workspace-root .bg-rose-950\/40,
-html[data-theme="light"] .matrix-workspace-root .bg-rose-950\/60,
+html[data-theme="light"] .matrix-workspace-root .text-emerald-200,
+html[data-theme="light"] .matrix-workspace-root .text-emerald-300,
+html[data-theme="light"] .matrix-workspace-root .text-emerald-400 {
+  color: #065f46 !important;
+}
+html[data-theme="light"] .matrix-workspace-root .text-sky-200,
+html[data-theme="light"] .matrix-workspace-root .text-sky-300,
+html[data-theme="light"] .matrix-workspace-root .text-sky-400 {
+  color: #075985 !important;
+}
+html[data-theme="light"] .matrix-workspace-root [class*="bg-rose-950"],
 html[data-theme="light"] .matrix-workspace-root .hover\:bg-rose-950\/30:hover {
-  background-color: #ffe4e6 !important;
+  background-color: rgba(255, 228, 230, 0.92) !important;
 }
 html[data-theme="light"] .matrix-workspace-root .text-rose-200,
 html[data-theme="light"] .matrix-workspace-root .text-rose-300,
@@ -688,10 +859,20 @@ html[data-theme="light"] .matrix-landing-root {
   color: #111a13 !important;
 }
 
-html[data-theme="light"] .matrix-landing-root .matrix-landing-header {
-  background-color: rgba(246, 250, 244, 0.88) !important;
-  border-color: #c8d6c7 !important;
-  backdrop-filter: blur(18px);
+/* Transparent at top just like dark theme; frosted glass only when scrolled or mobile drawer open */
+html[data-theme="light"] .matrix-landing-root .matrix-landing-header[data-scrolled="false"] {
+  background-color: transparent !important;
+  border-color: transparent !important;
+  backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+
+html[data-theme="light"] .matrix-landing-root .matrix-landing-header[data-scrolled="true"] {
+  background-color: rgba(244, 248, 242, 0.74) !important;
+  border-color: rgba(169, 194, 167, 0.52) !important;
+  backdrop-filter: blur(22px) saturate(165%) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(165%) !important;
+  box-shadow: 0 8px 30px rgba(17, 26, 19, 0.06);
 }
 
 html[data-theme="light"] .matrix-landing-root .matrix-landing-header .matrix-brand-wordmark,
@@ -701,31 +882,40 @@ html[data-theme="light"] .matrix-landing-root .matrix-landing-footer .matrix-bra
 
 html[data-theme="light"] .matrix-landing-root .matrix-landing-header .matrix-brand-dot,
 html[data-theme="light"] .matrix-landing-root .matrix-landing-footer .matrix-brand-dot {
-  color: #499728 !important;
+  color: #3f8a22 !important;
 }
 
-html[data-theme="light"] .matrix-landing-root .matrix-landing-header a,
-html[data-theme="light"] .matrix-landing-root .matrix-landing-header button {
+html[data-theme="light"] .matrix-landing-root .matrix-landing-header nav a {
   color: #111a13 !important;
 }
 
-html[data-theme="light"] .matrix-landing-root .matrix-landing-header a:hover,
-html[data-theme="light"] .matrix-landing-root .matrix-landing-header button:hover {
-  color: #164d21 !important;
+html[data-theme="light"] .matrix-landing-root .matrix-landing-header nav a:hover {
+  color: #1b5c27 !important;
 }
 
 html[data-theme="light"] .matrix-landing-root .matrix-landing-header .matrix-landing-theme-btn,
 html[data-theme="light"] .matrix-landing-root .matrix-landing-header .matrix-landing-secondary-btn,
 html[data-theme="light"] .matrix-landing-root .matrix-landing-header .matrix-landing-mobile-trigger {
-  background-color: #e4ede2 !important;
-  border-color: #bdd0bb !important;
+  background-color: rgba(246, 250, 244, 0.72) !important;
+  backdrop-filter: blur(14px) saturate(150%) !important;
+  border-color: rgba(145, 175, 143, 0.58) !important;
+  color: #111a13 !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 2px 8px rgba(17, 26, 19, 0.05);
+}
+
+html[data-theme="light"] .matrix-landing-root .matrix-landing-header .matrix-landing-theme-btn:hover,
+html[data-theme="light"] .matrix-landing-root .matrix-landing-header .matrix-landing-secondary-btn:hover,
+html[data-theme="light"] .matrix-landing-root .matrix-landing-header .matrix-landing-mobile-trigger:hover {
+  background-color: rgba(255, 255, 255, 0.9) !important;
+  border-color: #357641 !important;
   color: #111a13 !important;
 }
 
 html[data-theme="light"] .matrix-landing-root .matrix-landing-header .matrix-landing-primary-pill {
   background-color: #c6f879 !important;
-  border-color: #8bc344 !important;
+  border-color: #82bc3c !important;
   color: #0b140a !important;
+  box-shadow: 0 4px 14px rgba(130, 188, 60, 0.24);
 }
 
 html[data-theme="light"] .matrix-landing-root .matrix-landing-header .matrix-landing-primary-pill:hover {
@@ -734,24 +924,25 @@ html[data-theme="light"] .matrix-landing-root .matrix-landing-header .matrix-lan
 }
 
 html[data-theme="light"] .matrix-landing-root .matrix-landing-mobile-drawer {
-  background-color: #f8faf6 !important;
+  background-color: rgba(248, 251, 246, 0.9) !important;
+  backdrop-filter: blur(22px) saturate(160%) !important;
   border-color: #c8d6c7 !important;
   color: #111a13 !important;
 }
 
-/* Hero light botanical mist */
+/* Hero light botanical mist — crisp readability + transparent header shows hero softly behind */
 html[data-theme="light"] .matrix-landing-root .matrix-hero-section {
   background-color: #edf1eb !important;
 }
 
 html[data-theme="light"] .matrix-landing-root .matrix-hero-section .hero-breathe {
-  opacity: 0.72 !important;
+  opacity: 0.78 !important;
 }
 
 html[data-theme="light"] .matrix-landing-root .matrix-hero-scrim {
   background:
-    linear-gradient(90deg, rgba(237, 241, 235, 0.97) 0%, rgba(237, 241, 235, 0.9) 42%, rgba(237, 241, 235, 0.52) 68%, rgba(237, 241, 235, 0.16) 92%),
-    linear-gradient(0deg, #edf1eb 0%, rgba(237, 241, 235, 0) 26%) !important;
+    linear-gradient(90deg, rgba(237, 241, 235, 0.95) 0%, rgba(237, 241, 235, 0.85) 38%, rgba(237, 241, 235, 0.36) 66%, rgba(237, 241, 235, 0.08) 92%),
+    linear-gradient(0deg, #edf1eb 0%, rgba(237, 241, 235, 0) 24%) !important;
 }
 
 html[data-theme="light"] .matrix-landing-root .matrix-hero-section .text-\[\#f5f8f2\],

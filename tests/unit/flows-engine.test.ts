@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { FLOW_TEMPLATES } from "../../src/flows/templates";
 import {
   evaluateConditionRule,
+  evaluateConditionSet,
   FlowEdgeSchema,
   FlowNodeSchema,
   interpolateTemplate,
@@ -51,6 +52,26 @@ describe("MATRIX Flow Engine Units", () => {
     expect(evaluateConditionRule(ctx, { fieldPath: "trigger.budget", operator: "greater_than", compareValue: "10000" }).passed).toBe(true);
     expect(evaluateConditionRule(ctx, { fieldPath: "trigger.budget", operator: "less_than", compareValue: "10000" }).passed).toBe(false);
     expect(evaluateConditionRule(ctx, { fieldPath: "ai.summary", operator: "equals", compareValue: "OK" }).passed).toBe(true);
+    expect(evaluateConditionRule(ctx, { fieldPath: "trigger.email", operator: "starts_with", compareValue: "ops@" }).passed).toBe(true);
+    expect(evaluateConditionRule(ctx, { fieldPath: "trigger.missing", operator: "is_empty" }).passed).toBe(true);
+
+    const allCheck = evaluateConditionSet(ctx, {
+      logicCombinator: "all",
+      conditions: [
+        { id: "c1", fieldPath: "trigger.email", operator: "contains", compareValue: "@factory.in" },
+        { id: "c2", fieldPath: "trigger.budget", operator: "greater_than", compareValue: "50000" },
+      ],
+    });
+    expect(allCheck.passed).toBe(false);
+
+    const anyCheck = evaluateConditionSet(ctx, {
+      logicCombinator: "any",
+      conditions: [
+        { id: "c1", fieldPath: "trigger.email", operator: "contains", compareValue: "@factory.in" },
+        { id: "c2", fieldPath: "trigger.budget", operator: "greater_than", compareValue: "50000" },
+      ],
+    });
+    expect(anyCheck.passed).toBe(true);
   });
 
   it("validates built-in n8n flow blueprints against strict node and edge schemas", () => {

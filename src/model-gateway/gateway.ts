@@ -9,7 +9,13 @@ import { GeminiAdapter } from "./adapters/gemini";
 import { MockModelAdapter } from "./adapters/mock";
 import { OpenAIAdapter } from "./adapters/openai";
 import { OpenAICompatibleAdapter } from "./adapters/openai-compatible";
-import { estimateCostUsd } from "./capability-registry";
+import { estimateCostUsd, findModelDescriptor, modelSupportsCapabilities } from "./capability-registry";
+import {
+  getProviderCircuitSnapshot,
+  recordCircuitFailure,
+  recordCircuitSuccess,
+  type CircuitState,
+} from "./routing/resilience";
 import {
   selectModelRoutes,
   type ConfiguredProviderEntry,
@@ -448,12 +454,162 @@ export interface GatewayResponse {
   latencyMs: number;
 }
 
+const SAME_PROVIDER_FALLBACK_MODEL: Partial<Record<ProviderId, Record<string, string>>> = {
+  openai: {
+    "gpt-4.1": "gpt-4.1-mini",
+    "o4-mini": "gpt-4.1-mini",
+  },
+  gemini: {
+    "gemini-2.5-pro": "gemini-2.5-flash",
+  },
+  anthropic: {
+    "claude-opus-4-20250514": "claude-sonnet-4-20250514",
+  },
+};
+
+interface RescueRouteCandidate extends RouteCandidate {
+  forceModelOverride?: string;
+}
+
+function buildSameProviderFallbackCandidate(
+  primary: RouteCandidate,
+  requestedModel: string | undefined,
+  requiredCapabilities: ModelCapability[],
+): RescueRouteCandidate | null {
+  const activeModel = requestedModel || primary.modelId;
+  const fallbackModelId = SAME_PROVIDER_FALLBACK_MODEL[primary.providerId]?.[activeModel];
+  if (!fallbackModelId || fallbackModelId === activeModel) return null;
+  const descriptor = findModelDescriptor(primary.providerId, fallbackModelId);
+  if (!descriptor) return null;
+  if (!modelSupportsCapabilities(descriptor, requiredCapabilities).ok) return null;
+  return {
+    ...primary,
+    modelId: fallbackModelId,
+    descriptor,
+    forceModelOverride: fallbackModelId,
+    reason: `Same-provider fallback model (${activeModel} -> ${fallbackModelId})`,
+  };
+}
+
+export interface ProviderUsageSummary {
+  providerId: string;
+  requests: number;
+  successCount: number;
+  failoverCount: number;
+  errorCount: number;
+  successRatePct: number;
+  avgLatencyMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number;
+  last24hRequests: number;
+  lastUsedAt: string | null;
+  lastErrorCode: string | null;
+  circuitState: CircuitState;
+  circuitFailures: number;
+}
+
+export async function getProviderUsageSummaries(
+  ctx: Pick<AuthContext, "tenantId" | "userId">,
+  providerIds: string[],
+): Promise<Record<string, ProviderUsageSummary>> {
+  const prisma = getDb();
+  const scopeKey = `${ctx.tenantId}:${ctx.userId}`;
+  const cutoff24h = Date.now() - 24 * 3600 * 1000;
+  const rows = await prisma.modelUsage.findMany({
+    where: {
+      tenantId: ctx.tenantId,
+      userId: ctx.userId,
+      ...(providerIds.length > 0 ? { providerId: { in: providerIds } } : {}),
+    },
+    orderBy: { createdAt: "desc" },
+    take: 500,
+  });
+
+  const accMap = new Map<
+    string,
+    {
+      requests: number;
+      successCount: number;
+      failoverCount: number;
+      errorCount: number;
+      totalLatency: number;
+      inputTokens: number;
+      outputTokens: number;
+      estimatedCostUsd: number;
+      last24hRequests: number;
+      lastUsedAt: string | null;
+      lastErrorCode: string | null;
+    }
+  >();
+
+  for (const r of rows) {
+    const cur = accMap.get(r.providerId) ?? {
+      requests: 0,
+      successCount: 0,
+      failoverCount: 0,
+      errorCount: 0,
+      totalLatency: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      estimatedCostUsd: 0,
+      last24hRequests: 0,
+      lastUsedAt: null,
+      lastErrorCode: null,
+    };
+    cur.requests += 1;
+    if (r.status === "error") {
+      cur.errorCount += 1;
+      if (!cur.lastErrorCode && r.errorCode) cur.lastErrorCode = r.errorCode;
+    } else if (r.status === "failover") {
+      cur.failoverCount += 1;
+    } else {
+      cur.successCount += 1;
+    }
+    cur.totalLatency += r.latencyMs;
+    cur.inputTokens += r.inputTokens;
+    cur.outputTokens += r.outputTokens;
+    cur.estimatedCostUsd += r.estimatedCostUsd;
+    if (r.createdAt.getTime() >= cutoff24h) cur.last24hRequests += 1;
+    if (!cur.lastUsedAt) cur.lastUsedAt = r.createdAt.toISOString();
+    accMap.set(r.providerId, cur);
+  }
+
+  const out: Record<string, ProviderUsageSummary> = {};
+  for (const pid of providerIds) {
+    const s = accMap.get(pid);
+    const circuit = getProviderCircuitSnapshot(pid, scopeKey);
+    const reqs = s?.requests ?? 0;
+    const okReqs = (s?.successCount ?? 0) + (s?.failoverCount ?? 0);
+    out[pid] = {
+      providerId: pid,
+      requests: reqs,
+      successCount: s?.successCount ?? 0,
+      failoverCount: s?.failoverCount ?? 0,
+      errorCount: s?.errorCount ?? 0,
+      successRatePct: reqs > 0 ? Math.round((okReqs / reqs) * 100) : 100,
+      avgLatencyMs: reqs > 0 ? Math.round((s?.totalLatency ?? 0) / reqs) : 0,
+      inputTokens: s?.inputTokens ?? 0,
+      outputTokens: s?.outputTokens ?? 0,
+      estimatedCostUsd: Number((s?.estimatedCostUsd ?? 0).toFixed(6)),
+      last24hRequests: s?.last24hRequests ?? 0,
+      lastUsedAt: s?.lastUsedAt ?? null,
+      lastErrorCode: s?.lastErrorCode ?? null,
+      circuitState: circuit.state,
+      circuitFailures: circuit.consecutiveFailures,
+    };
+  }
+  return out;
+}
+
 export async function generateViaGateway(
   request: Omit<ModelRequest, "model"> & { model?: string },
   ctx: GatewayExecutionContext,
 ): Promise<GatewayResponse> {
   const providers =
     ctx.providersOverride ?? (await resolveConfiguredProvidersForUser(ctx.auth));
+  const circuitScope =
+    !ctx.providersOverride && ctx.auth ? `${ctx.auth.tenantId}:${ctx.auth.userId}` : undefined;
 
   if (providers.length === 0) {
     throw new MatrixError({
@@ -472,6 +628,7 @@ export async function generateViaGateway(
     preferredModelId: ctx.preferredModelId,
     allowCrossProviderFailover: ctx.allowFailover ?? true,
     excludeProviderIds: ctx.failedProviderIds,
+    circuitScopeKey: circuitScope,
   });
 
   if (!routing.primary) {
@@ -482,18 +639,27 @@ export async function generateViaGateway(
     });
   }
 
-  const attempts: RouteCandidate[] = [routing.primary, ...routing.fallbacks];
+  const attempts: RescueRouteCandidate[] = [routing.primary, ...routing.fallbacks];
+  const rescueCandidate = buildSameProviderFallbackCandidate(
+    routing.primary,
+    request.model,
+    ctx.requiredCapabilities,
+  );
+  if (rescueCandidate) {
+    attempts.push(rescueCandidate);
+  }
   let lastErr: unknown;
   let lastFailedId: ProviderId | null = null;
   let lastFailedMsg = "";
 
   for (let i = 0; i < attempts.length; i++) {
     const candidate = attempts[i]!;
+    const resolvedModelId = candidate.forceModelOverride || request.model || candidate.modelId;
     if (i > 0 && lastFailedId) {
       ctx.onFailover?.({
         failedProviderId: lastFailedId,
         nextProviderId: candidate.providerId,
-        nextModelId: request.model || candidate.modelId,
+        nextModelId: resolvedModelId,
         error: lastFailedMsg,
       });
     }
@@ -501,9 +667,20 @@ export async function generateViaGateway(
     try {
       const response = await candidate.adapter.generate({
         ...request,
-        model: request.model || candidate.modelId,
+        model: resolvedModelId,
       });
+      if (!response.text?.trim() && (!response.toolCalls || response.toolCalls.length === 0)) {
+        throw new MatrixError({
+          code: "PROVIDER_UNAVAILABLE",
+          message: `Provider "${candidate.providerId}" (${resolvedModelId}) returned an empty completion.`,
+          retryable: true,
+        });
+      }
       const latencyMs = Date.now() - start;
+
+      if (!ctx.providersOverride) {
+        recordCircuitSuccess(candidate.providerId, circuitScope);
+      }
 
       if (ctx.auth) {
         await recordPassiveProviderSuccess(ctx, candidate.providerId);
@@ -512,7 +689,7 @@ export async function generateViaGateway(
           userId: ctx.auth.userId,
           requestId: ctx.requestId,
           providerId: candidate.providerId,
-          modelId: candidate.modelId,
+          modelId: resolvedModelId,
           taskType: ctx.taskType,
           inputTokens: response.usage?.inputTokens,
           outputTokens: response.usage?.outputTokens,
@@ -528,7 +705,7 @@ export async function generateViaGateway(
 
       return {
         response,
-        route: candidate,
+        route: { ...candidate, modelId: resolvedModelId },
         failoverUsed: i > 0,
         latencyMs,
       };
@@ -541,14 +718,17 @@ export async function generateViaGateway(
       const errCode =
         err instanceof MatrixError ? err.code : "PROVIDER_UNAVAILABLE";
 
+      if (!ctx.providersOverride) {
+        recordCircuitFailure(candidate.providerId, err, circuitScope);
+      }
+
       if (ctx.auth) {
-        await recordPassiveProviderSuccess(ctx, candidate.providerId);
         await recordModelUsage({
           tenantId: ctx.auth.tenantId,
           userId: ctx.auth.userId,
           requestId: ctx.requestId,
           providerId: candidate.providerId,
-          modelId: candidate.modelId,
+          modelId: resolvedModelId,
           taskType: ctx.taskType,
           latencyMs,
           status: "error",
@@ -564,7 +744,7 @@ export async function generateViaGateway(
       logEvent("warn", "Model route failed; evaluating failover", {
         requestId: ctx.requestId,
         providerId: candidate.providerId,
-        modelId: candidate.modelId,
+        modelId: resolvedModelId,
         errorCode: errCode,
       });
     }
@@ -589,6 +769,9 @@ export async function* streamViaGateway(
     });
   }
 
+  const circuitScope =
+    !ctx.providersOverride && ctx.auth ? `${ctx.auth.tenantId}:${ctx.auth.userId}` : undefined;
+
   const routing = selectModelRoutes(providers, {
     taskType: ctx.taskType,
     complexity: ctx.complexity,
@@ -597,6 +780,7 @@ export async function* streamViaGateway(
     preferredModelId: ctx.preferredModelId,
     allowCrossProviderFailover: ctx.allowFailover ?? true,
     excludeProviderIds: ctx.failedProviderIds,
+    circuitScopeKey: circuitScope,
   });
 
   if (!routing.primary) {
@@ -607,33 +791,50 @@ export async function* streamViaGateway(
     });
   }
 
-  const attempts: RouteCandidate[] = [routing.primary, ...routing.fallbacks];
+  const attempts: RescueRouteCandidate[] = [routing.primary, ...routing.fallbacks];
+  const rescueCandidate = buildSameProviderFallbackCandidate(
+    routing.primary,
+    request.model,
+    ctx.requiredCapabilities,
+  );
+  if (rescueCandidate) {
+    attempts.push(rescueCandidate);
+  }
   let lastErr: unknown;
   let lastFailedId: ProviderId | null = null;
   let lastFailedMsg = "";
 
   for (let i = 0; i < attempts.length; i++) {
     const candidate = attempts[i]!;
+    const modelId = candidate.forceModelOverride || request.model || candidate.modelId;
     if (i > 0 && lastFailedId) {
       ctx.onFailover?.({
         failedProviderId: lastFailedId,
         nextProviderId: candidate.providerId,
-        nextModelId: request.model || candidate.modelId,
+        nextModelId: modelId,
         error: lastFailedMsg,
       });
     }
     const start = Date.now();
-    const modelId = request.model || candidate.modelId;
     let yieldedDelta = false;
 
     try {
       if (!candidate.adapter.stream) {
         const full = await candidate.adapter.generate({ ...request, model: modelId });
-        if (full.text) {
-          yieldedDelta = true;
-          yield { type: "delta", text: full.text, route: candidate };
+        if (!full.text?.trim()) {
+          throw new MatrixError({
+            code: "PROVIDER_UNAVAILABLE",
+            message: `Provider "${candidate.providerId}" (${modelId}) returned an empty completion.`,
+            retryable: true,
+          });
+        }
+        yieldedDelta = true;
+        yield { type: "delta", text: full.text, route: { ...candidate, modelId } };
+        if (!ctx.providersOverride) {
+          recordCircuitSuccess(candidate.providerId, circuitScope);
         }
         if (ctx.auth) {
+          await recordPassiveProviderSuccess(ctx, candidate.providerId);
           await recordModelUsage({
             tenantId: ctx.auth.tenantId,
             userId: ctx.auth.userId,
@@ -652,7 +853,7 @@ export async function* streamViaGateway(
             status: i > 0 ? "failover" : "success",
           });
         }
-        yield { type: "done", response: full, route: candidate };
+        yield { type: "done", response: full, route: { ...candidate, modelId } };
         return;
       }
 
@@ -660,7 +861,7 @@ export async function* streamViaGateway(
       for await (const chunk of candidate.adapter.stream({ ...request, model: modelId })) {
         if (chunk.type === "delta" && chunk.text) {
           yieldedDelta = true;
-          yield { ...chunk, route: candidate };
+          yield { ...chunk, route: { ...candidate, modelId } };
         } else if (chunk.type === "done") {
           finalResponse = chunk.response;
         }
@@ -676,10 +877,13 @@ export async function* streamViaGateway(
 
       if (!yieldedDelta && finalResponse.text?.trim()) {
         yieldedDelta = true;
-        yield { type: "delta", text: finalResponse.text, route: candidate };
+        yield { type: "delta", text: finalResponse.text, route: { ...candidate, modelId } };
       }
 
       const latencyMs = Date.now() - start;
+      if (!ctx.providersOverride) {
+        recordCircuitSuccess(candidate.providerId, circuitScope);
+      }
       if (ctx.auth) {
         await recordPassiveProviderSuccess(ctx, candidate.providerId);
         await recordModelUsage({
@@ -700,15 +904,17 @@ export async function* streamViaGateway(
           status: i > 0 ? "failover" : "success",
         });
       }
-      yield { type: "done", response: finalResponse, route: candidate };
+      yield { type: "done", response: finalResponse, route: { ...candidate, modelId } };
       return;
     } catch (err) {
       lastErr = err;
       lastFailedId = candidate.providerId;
       lastFailedMsg = err instanceof Error ? err.message : "Provider error";
       ctx.failedProviderIds?.add(candidate.providerId);
+      if (!ctx.providersOverride) {
+        recordCircuitFailure(candidate.providerId, err, circuitScope);
+      }
       if (ctx.auth) {
-        await recordPassiveProviderSuccess(ctx, candidate.providerId);
         await recordModelUsage({
           tenantId: ctx.auth.tenantId,
           userId: ctx.auth.userId,

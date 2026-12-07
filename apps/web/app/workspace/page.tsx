@@ -6,7 +6,6 @@ import {
   ArrowUp,
   ArrowUpRight,
   AtSign,
-  Bot,
   Check,
   Copy,
   Download,
@@ -27,6 +26,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { MatrixOrb } from "@/components/Brand";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { WorkspaceShell } from "@/components/WorkspaceShell";
 import { useWorkspace } from "@/components/WorkspaceProvider";
@@ -332,6 +332,15 @@ export default function WorkspaceChatPage() {
       };
     };
 
+    const safeJson = <T,>(raw: string | null | undefined, fallback: T): T => {
+      if (!raw) return fallback;
+      try {
+        return JSON.parse(raw) as T;
+      } catch {
+        return fallback;
+      }
+    };
+
     const mapped: ChatMessage[] = (data.conversation.messages ?? []).map((m) => ({
       id: m.id,
       role: m.role,
@@ -339,7 +348,7 @@ export default function WorkspaceChatPage() {
       agentId: m.agentId,
       providerId: m.providerId,
       modelId: m.modelId,
-      citations: m.citationsJson ? JSON.parse(m.citationsJson) : undefined,
+      citations: m.citationsJson ? safeJson(m.citationsJson, undefined) : undefined,
       evaluation: m.evaluations?.[0],
       followups: m.followups,
       rating: m.feedbacks?.[0]?.rating ?? null,
@@ -363,7 +372,7 @@ export default function WorkspaceChatPage() {
         previewTitle: a.previewTitle,
         previewSummary: a.previewSummary,
         status: a.status,
-        payload: JSON.parse(a.payloadJson) as Record<string, unknown>,
+        payload: safeJson<Record<string, unknown>>(a.payloadJson, {}),
       }));
     setPendingApprovals(openApprovals);
   };
@@ -630,6 +639,26 @@ export default function WorkspaceChatPage() {
     });
   };
 
+  const insertWorkspaceReference = (refToken: string) => {
+    setPrompt((prev) => {
+      if (triggerRange) {
+        const before = prev.slice(0, triggerRange.start);
+        const after = prev.slice(triggerRange.end).replace(/^\s+/, "");
+        const needsLeadSpace = before.length > 0 && !/\s$/.test(before);
+        return `${before}${needsLeadSpace ? " " : ""}${refToken} ${after}`;
+      }
+      const trimmed = prev.trimEnd();
+      return trimmed ? `${trimmed} ${refToken} ` : `${refToken} `;
+    });
+    setMenuMode(null);
+    setMenuQuery("");
+    setMenuIndex(0);
+    setTriggerRange(null);
+    requestAnimationFrame(() => {
+      promptTextareaRef.current?.focus();
+    });
+  };
+
   const buildMenuOptions = (): PromptCommandOption[] => {
     const q = menuQuery.trim().toLowerCase();
     const matches = (...fields: string[]) =>
@@ -637,6 +666,48 @@ export default function WorkspaceChatPage() {
 
     if (menuMode === "mention") {
       const items: PromptCommandOption[] = [];
+      const workspaceRefs = [
+        {
+          id: "ref:email",
+          token: "@email",
+          label: "@email · Reference & Act on Gmail Emails",
+          desc: "Search, read threads, summarize, draft, or queue email replies",
+          keys: ["email", "gmail", "mail", "inbox", "reply", "send"],
+        },
+        {
+          id: "ref:calendar",
+          token: "@calendar",
+          label: "@calendar · Reference & Act on Calendar",
+          desc: "Check availability, list events, create, reschedule, or cancel meetings",
+          keys: ["calendar", "schedule", "slot", "availability", "event"],
+        },
+        {
+          id: "ref:meetings",
+          token: "@meetings",
+          label: "@meetings · Upcoming Meetings & Prep",
+          desc: "Inspect today/upcoming meetings, overlaps, agendas, and book follow-ups",
+          keys: ["meetings", "meeting", "call", "sync", "agenda"],
+        },
+        {
+          id: "ref:drive",
+          token: "@drive",
+          label: "@drive · Reference & Create Drive Files",
+          desc: "Search permitted Drive docs/sheets, summarize contents, or save notes",
+          keys: ["drive", "gdrive", "docs", "sheets", "files"],
+        },
+      ];
+      for (const wr of workspaceRefs) {
+        if (matches(...wr.keys)) {
+          items.push({
+            id: wr.id,
+            group: "WORKSPACE CONTEXT",
+            label: wr.label,
+            description: wr.desc,
+            active: prompt.toLowerCase().includes(wr.token),
+            onSelect: () => insertWorkspaceReference(wr.token),
+          });
+        }
+      }
       if (matches("auto", "auto-route", "default", "specialist")) {
         items.push({
           id: "agent:auto",
@@ -1208,17 +1279,22 @@ export default function WorkspaceChatPage() {
             className="flex-1 space-y-5 overflow-y-auto px-4 py-6 lg:px-8"
           >
             {messages.length === 0 && (
-              <div className="mx-auto mt-10 max-w-2xl rounded-2xl border border-[#243327] bg-[#101812] p-8">
-                <div className="font-mono-label text-[10px] tracking-[0.14em] text-[#c6f879]">
-                  MATRIX OPERATING SYSTEM READY
+              <div className="matrix-glass-card mx-auto mt-10 max-w-2xl rounded-2xl border border-[#243327]/80 bg-[#101812]/72 p-8 backdrop-blur-xl transition-all duration-300">
+                <div className="flex items-center gap-3.5">
+                  <MatrixOrb size={44} active />
+                  <div>
+                    <div className="font-mono-label text-[10px] tracking-[0.14em] text-[#c6f879]">
+                      MATRIX OPERATING SYSTEM READY
+                    </div>
+                    <h2 className="mt-1 text-2xl font-bold tracking-tight">
+                      What would you like to analyze, draft, or execute?
+                    </h2>
+                  </div>
                 </div>
-                <h2 className="mt-2 text-2xl font-bold tracking-tight">
-                  What would you like to analyze, draft, or execute?
-                </h2>
-                <p className="mt-2 text-xs leading-relaxed text-[#92a796]">
+                <p className="mt-3 text-xs leading-relaxed text-[#92a796]">
                   Requests are automatically classified across 12 specialists, protected by prompt-injection quarantine, validated by deterministic quality checks, and gated on write approvals.
                 </p>
-                <div className="mt-5 grid gap-2 sm:grid-cols-2">
+                <div className="mt-5 grid gap-2.5 sm:grid-cols-2">
                   {[
                     "Create a production SOP for textile manufacturing QA with escalation matrix",
                     "Bhai aaj ke 5 pending tasks ko urgency aur impact ke basis pe prioritize karo",
@@ -1228,7 +1304,7 @@ export default function WorkspaceChatPage() {
                     <button
                       key={sample}
                       onClick={() => sendMessage(sample)}
-                      className="rounded-lg border border-[#28392b] bg-[#141f16] p-3 text-left text-xs text-[#d6e4d5] transition hover:border-[#c6f879]"
+                      className="rounded-xl border border-[#28392b]/80 bg-[#141f16]/75 p-3 text-left text-xs text-[#d6e4d5] backdrop-blur-md transition-all duration-200 hover:-translate-y-[1px] hover:border-[#c6f879]"
                     >
                       {sample}
                     </button>
@@ -1288,11 +1364,12 @@ export default function WorkspaceChatPage() {
                     )}
                   </>
                 ) : (
-                  <div className="flex gap-3">
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#c6f879] text-[#112010]">
-                      <Bot size={16} />
-                    </div>
-                    <div className="min-w-0 flex-1 space-y-3 rounded-2xl border border-[#233126] bg-[#101712] p-5">
+                  <div className="flex items-start gap-3">
+                    <MatrixOrb
+                      size={34}
+                      active={streaming && idx === messages.length - 1}
+                    />
+                    <div className="matrix-glass-card min-w-0 flex-1 space-y-3 rounded-2xl border border-[#233126]/80 bg-[#101712]/72 p-5 backdrop-blur-xl">
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1f2c22] pb-2">
                         <div className="font-mono-label flex items-center gap-2 text-[10px] text-[#9eb99e]">
                           <Sparkles size={11} className="text-[#c6f879]" />
@@ -1714,7 +1791,7 @@ export default function WorkspaceChatPage() {
               <form
                 onSubmit={handleSubmit}
                 autoComplete="off"
-                className="flex min-h-[48px] items-end gap-1.5 rounded-xl border border-[#324635] bg-[#1a281d] py-1.5 pl-2 pr-1.5 focus-within:border-[#c6f879]"
+                className="matrix-glass-card flex min-h-[48px] items-end gap-1.5 rounded-xl border border-[#324635]/80 bg-[#1a281d]/75 py-1.5 pl-2 pr-1.5 backdrop-blur-xl transition-all duration-200 focus-within:border-[#c6f879]"
               >
                 <label
                   className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#8ea592] transition hover:bg-[#141d16] hover:text-[#c6f879]"
@@ -1753,8 +1830,8 @@ export default function WorkspaceChatPage() {
                   data-form-type="other"
                   placeholder={
                     configuredModels.length === 0
-                      ? "Preview how MATRIX routes any prompt... (type @ for agent/scope, / for model & commands)"
-                      : "Ask MATRIX anything — type @ for agent/scope, / for model & commands..."
+                      ? "Ask naturally or use @email, @calendar, @meetings, @drive (type / for model & commands)..."
+                      : "Command or ask anything — use @email, @calendar, @meetings, @drive, or / for model & commands..."
                   }
                   className="max-h-40 min-h-[36px] min-w-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent px-1.5 py-1.5 text-sm leading-5 text-[#eef7e9] outline-none placeholder:text-[#819584] focus:ring-0"
                 />

@@ -5,7 +5,9 @@ import { POST as actionApprovePost } from "@/app/api/actions/[id]/approve/route"
 import { POST as actionRejectPost } from "@/app/api/actions/[id]/reject/route";
 import { GET as approvalsGet } from "@/app/api/approvals/route";
 import { POST as googleConnectPost } from "@/app/api/integrations/google/connect/route";
+import { GET as fileDownloadGet } from "@/app/api/files/[id]/download/route";
 import { DELETE as flowDelete, GET as flowGet, PATCH as flowPatch } from "@/app/api/flows/[id]/route";
+import { POST as flowRunPost } from "@/app/api/flows/[id]/run/route";
 import { GET as flowRunsGet } from "@/app/api/flows/[id]/runs/route";
 import { GET as flowSheetsGet } from "@/app/api/flows/[id]/sheets/route";
 import { POST as flowWebhookTokenPost } from "@/app/api/flows/[id]/webhook-token/route";
@@ -552,5 +554,146 @@ describe("MATRIX Flow Studio E2E Automation, Form/Sheet/AI/Email & Security", ()
     expect(dismissRes.status).toBe(200);
     const dismissJson = (await dismissRes.json()) as { approval: { status: string } };
     expect(dismissJson.approval.status).toBe("rejected");
+  });
+
+  it("generates an actual downloadable PDF file from action_document and continues multi-condition Depends on branches cleanly", async () => {
+    const createRes = await flowsPost(
+      makeReq(
+        "http://localhost:3000/api/flows",
+        "POST",
+        {
+          name: "Condition + Real Document Flow",
+          nodes: [
+            {
+              id: "n_trig",
+              type: "trigger_manual",
+              label: "Start",
+              position: { x: 40, y: 150 },
+              config: {
+                samplePayload: { name: "Arjun", tier: "enterprise", region: "IN" },
+              },
+            },
+            {
+              id: "n_dep",
+              type: "logic_condition",
+              label: "Depends on",
+              position: { x: 320, y: 150 },
+              config: {
+                logicCombinator: "all",
+                continueBothBranches: true,
+                conditions: [
+                  { id: "c1", fieldPath: "trigger.tier", operator: "equals", compareValue: "enterprise" },
+                  { id: "c2", fieldPath: "trigger.region", operator: "equals", compareValue: "IN" },
+                ],
+              },
+            },
+            {
+              id: "n_doc_true",
+              type: "action_document",
+              label: "Generate Proposal PDF",
+              position: { x: 640, y: 60 },
+              config: {
+                docType: "project_proposal",
+                docOutputFormat: "pdf",
+                docGenerationMode: "structured_template",
+                saveToFiles: true,
+                titleTemplate: "Enterprise Proposal — {{trigger.name}}",
+                objectiveTemplate: "Prepared for {{trigger.name}} ({{trigger.region}})",
+                contentTemplate: "Custom clause for {{trigger.tier}} onboarding.",
+              },
+            },
+            {
+              id: "n_sheet_false",
+              type: "action_google_sheet",
+              label: "Audit Log Row",
+              position: { x: 640, y: 240 },
+              config: {
+                sheetMode: "matrix_sheet",
+                sheetOperation: "append_row",
+                sheetName: "Audit",
+                columns: [{ header: "Name", valueTemplate: "{{trigger.name}}" }],
+              },
+            },
+            {
+              id: "n_merge_end",
+              type: "logic_delay",
+              label: "Shared Continuation Step",
+              position: { x: 960, y: 150 },
+              config: { durationMs: 0 },
+            },
+          ],
+          edges: [
+            { id: "e1", source: "n_trig", sourceHandle: "default", target: "n_dep", targetHandle: "default" },
+            { id: "e2", source: "n_dep", sourceHandle: "true", target: "n_doc_true", targetHandle: "default", label: "True" },
+            { id: "e3", source: "n_dep", sourceHandle: "false", target: "n_sheet_false", targetHandle: "default", label: "False" },
+            { id: "e4", source: "n_doc_true", sourceHandle: "default", target: "n_merge_end", targetHandle: "default" },
+            { id: "e5", source: "n_sheet_false", sourceHandle: "default", target: "n_merge_end", targetHandle: "default" },
+          ],
+        },
+        cookieA,
+      ),
+    );
+    expect(createRes.status).toBe(201);
+    const { flow } = (await createRes.json()) as { flow: { id: string } };
+
+    const runRes = await flowRunPost(
+      makeReq(
+        `http://localhost:3000/api/flows/${flow.id}/run`,
+        "POST",
+        { triggerType: "manual", payload: { name: "Arjun", tier: "enterprise", region: "IN" } },
+        cookieA,
+      ),
+      { params: Promise.resolve({ id: flow.id }) },
+    );
+    expect(runRes.status).toBe(201);
+    const runJson = (await runRes.json()) as {
+      run: { status: string };
+      steps: Array<{
+        nodeId: string;
+        status: string;
+        output: {
+          fileId?: string;
+          downloadUrl?: string;
+          filename?: string;
+          validatedBinary?: boolean;
+          passed?: boolean;
+          branch?: string;
+        };
+      }>;
+    };
+
+    expect(runJson.run.status).toBe("completed");
+    // All 5 nodes executed (Depends on continued with BOTH branch nodes -> shared continuation node)
+    const executedIds = runJson.steps.map((s) => s.nodeId);
+    expect(executedIds).toContain("n_dep");
+    expect(executedIds).toContain("n_doc_true");
+    expect(executedIds).toContain("n_sheet_false");
+    expect(executedIds).toContain("n_merge_end");
+
+    const depStep = runJson.steps.find((s) => s.nodeId === "n_dep");
+    expect(depStep?.output.passed).toBe(true);
+    expect(depStep?.output.branch).toBe("both");
+
+    const docStep = runJson.steps.find((s) => s.nodeId === "n_doc_true");
+    expect(docStep?.output.validatedBinary).toBe(true);
+    expect(docStep?.output.fileId).toBeTruthy();
+    expect(docStep?.output.filename).toMatch(/\.pdf$/);
+    expect(docStep?.output.downloadUrl).toBe(`/api/files/${docStep?.output.fileId}/download`);
+
+    // Verify actual PDF file bytes are downloadable by owner and blocked for other tenant
+    const dlRes = await fileDownloadGet(
+      makeReq(`http://localhost:3000${docStep?.output.downloadUrl}`, "GET", undefined, cookieA),
+      { params: Promise.resolve({ id: docStep!.output.fileId! }) },
+    );
+    expect(dlRes.status).toBe(200);
+    expect(dlRes.headers.get("content-type")).toBe("application/pdf");
+    const pdfBuf = Buffer.from(await dlRes.arrayBuffer());
+    expect(pdfBuf.subarray(0, 4).toString("ascii")).toBe("%PDF");
+
+    const otherDl = await fileDownloadGet(
+      makeReq(`http://localhost:3000${docStep?.output.downloadUrl}`, "GET", undefined, cookieB),
+      { params: Promise.resolve({ id: docStep!.output.fileId! }) },
+    );
+    expect(otherDl.status).toBe(403);
   });
 });

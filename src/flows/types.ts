@@ -37,6 +37,30 @@ export const FlowAiOutputFieldSchema = z.object({
   description: z.string().max(240).default(""),
 });
 
+export const FLOW_CONDITION_OPERATORS = [
+  "equals",
+  "not_equals",
+  "contains",
+  "not_contains",
+  "starts_with",
+  "not_empty",
+  "is_empty",
+  "greater_than",
+  "less_than",
+  "regex",
+] as const;
+
+export type FlowConditionOperator = (typeof FLOW_CONDITION_OPERATORS)[number];
+
+export const FlowConditionRuleSchema = z.object({
+  id: z.string().min(1).max(60),
+  fieldPath: z.string().max(160),
+  operator: z.enum(FLOW_CONDITION_OPERATORS).default("not_empty"),
+  compareValue: z.string().max(300).optional(),
+});
+
+export type FlowConditionRule = z.infer<typeof FlowConditionRuleSchema>;
+
 export const FlowNodeConfigSchema = z.object({
   // Form trigger
   formTitle: z.string().max(140).optional(),
@@ -64,12 +88,15 @@ export const FlowNodeConfigSchema = z.object({
   outputFields: z.array(FlowAiOutputFieldSchema).max(16).optional(),
   temperature: z.number().min(0).max(1.5).optional(),
 
-  // Logic / Condition node
+  // Logic / Condition ("Depends on") node
   fieldPath: z.string().max(160).optional(),
-  operator: z
-    .enum(["equals", "not_equals", "contains", "not_empty", "greater_than", "less_than"])
-    .optional(),
+  operator: z.enum(FLOW_CONDITION_OPERATORS).optional(),
   compareValue: z.string().max(300).optional(),
+  conditions: z.array(FlowConditionRuleSchema).max(20).optional(),
+  logicCombinator: z.enum(["all", "any"]).optional(),
+  trueLabel: z.string().max(40).optional(),
+  falseLabel: z.string().max(40).optional(),
+  continueBothBranches: z.boolean().optional(),
 
   // Delay / Timer node
   durationMs: z.number().int().min(0).max(300000).optional(),
@@ -84,8 +111,15 @@ export const FlowNodeConfigSchema = z.object({
 
   // Document node
   docType: z.string().max(80).optional(),
+  docOutputFormat: z.enum(["pdf", "docx", "md", "html"]).optional(),
+  docGenerationMode: z
+    .enum(["structured_template", "ai_generate", "custom_markdown"])
+    .optional(),
   titleTemplate: z.string().max(200).optional(),
   objectiveTemplate: z.string().max(2000).optional(),
+  contentTemplate: z.string().max(12000).optional(),
+  saveToFiles: z.boolean().optional(),
+  saveToGoogleDrive: z.boolean().optional(),
 
   // HTTP Request node
   httpUrl: z.string().max(1000).optional(),
@@ -185,6 +219,7 @@ export interface FlowExecutionContext {
   trigger: Record<string, unknown>;
   ai: Record<string, unknown>;
   sheet: Record<string, unknown>;
+  doc: Record<string, unknown>;
   steps: Record<string, Record<string, unknown>>;
 }
 
@@ -256,6 +291,15 @@ export function interpolateTemplate(
   });
 }
 
+export interface ConditionEvaluationDetail {
+  id: string;
+  fieldPath: string;
+  operator: FlowConditionOperator;
+  compareValue: string;
+  actualValue: unknown;
+  passed: boolean;
+}
+
 export function evaluateConditionRule(
   context: FlowExecutionContext | Record<string, unknown>,
   params: {
@@ -284,6 +328,23 @@ export function evaluateConditionRule(
       return { passed: strActual.toLowerCase() !== strExpected.toLowerCase(), actualValue };
     case "contains":
       return { passed: strActual.toLowerCase().includes(strExpected.toLowerCase()), actualValue };
+    case "not_contains":
+      return { passed: !strActual.toLowerCase().includes(strExpected.toLowerCase()), actualValue };
+    case "starts_with":
+      return { passed: strActual.toLowerCase().startsWith(strExpected.toLowerCase()), actualValue };
+    case "is_empty":
+      return { passed: strActual.length === 0, actualValue };
+    case "regex": {
+      if (!strExpected || strExpected.length > 200) {
+        return { passed: false, actualValue };
+      }
+      try {
+        const re = new RegExp(strExpected, "i");
+        return { passed: re.test(strActual), actualValue };
+      } catch {
+        return { passed: false, actualValue };
+      }
+    }
     case "greater_than": {
       const a = Number(actualValue);
       const b = Number(expected);
@@ -298,6 +359,53 @@ export function evaluateConditionRule(
     default:
       return { passed: strActual.length > 0, actualValue };
   }
+}
+
+export function evaluateConditionSet(
+  context: FlowExecutionContext | Record<string, unknown>,
+  config: FlowNodeConfig,
+): {
+  passed: boolean;
+  combinator: "all" | "any";
+  evaluations: ConditionEvaluationDetail[];
+  actualValue: unknown;
+} {
+  const combinator = config.logicCombinator ?? "all";
+  const rules: FlowConditionRule[] =
+    config.conditions && config.conditions.length > 0
+      ? config.conditions
+      : [
+          {
+            id: "rule_1",
+            fieldPath: config.fieldPath ?? "",
+            operator: config.operator ?? "not_empty",
+            compareValue: config.compareValue ?? "",
+          },
+        ];
+
+  const evaluations: ConditionEvaluationDetail[] = rules.map((r, idx) => {
+    const res = evaluateConditionRule(context, r);
+    return {
+      id: r.id || `rule_${idx + 1}`,
+      fieldPath: r.fieldPath,
+      operator: r.operator ?? "not_empty",
+      compareValue: r.compareValue ?? "",
+      actualValue: res.actualValue ?? null,
+      passed: res.passed,
+    };
+  });
+
+  const passed =
+    combinator === "any"
+      ? evaluations.some((e) => e.passed)
+      : evaluations.every((e) => e.passed);
+
+  return {
+    passed,
+    combinator,
+    evaluations,
+    actualValue: evaluations[0]?.actualValue ?? null,
+  };
 }
 
 export function extractFlowFormConfig(nodes: FlowNode[]): FlowNode | undefined {

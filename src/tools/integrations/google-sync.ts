@@ -8,6 +8,7 @@ import { listCustomerInteractions } from "../crm/service";
 import { DRIVE_FILE_SCOPE, DRIVE_READ_SCOPE, searchGoogleDriveFiles } from "../drive/client";
 import { listGmailLabels, searchGmailThreads } from "../gmail/client";
 import { getValidGoogleAccessToken, satisfiesGoogleScope } from "../gmail/oauth";
+import { SHEETS_READ_SCOPE, SHEETS_WRITE_SCOPE } from "../sheets/client";
 
 export const WorkflowRunSchema = z.object({
   workflow: z.enum([
@@ -30,6 +31,7 @@ export interface GoogleWorkspaceSyncResult {
     gmail?: { synced: boolean; labelCount?: number; unreadInboxThreads?: number; error?: string };
     calendar?: { synced: boolean; upcoming24hCount?: number; overlapCount?: number; error?: string };
     drive?: { synced: boolean; scopeMode?: string; permittedFilesCount?: number; error?: string };
+    sheets?: { synced: boolean; scopeMode?: "read_write" | "read_only"; error?: string };
   };
   message: string;
 }
@@ -150,11 +152,28 @@ export async function syncGoogleWorkspaceConnection(
     }
   }
 
+  if (
+    satisfiesGoogleScope(scopes, SHEETS_WRITE_SCOPE) ||
+    satisfiesGoogleScope(scopes, SHEETS_READ_SCOPE)
+  ) {
+    services.sheets = {
+      synced: true,
+      scopeMode: satisfiesGoogleScope(scopes, SHEETS_WRITE_SCOPE)
+        ? "read_write"
+        : "read_only",
+    };
+  }
+
+  const serviceEntries = Object.values(services);
+  const allServicesFailed =
+    serviceEntries.length > 0 && serviceEntries.every((svc) => svc && !svc.synced);
+
   const syncedAt = new Date();
+  const nextIntegrationStatus = allServicesFailed ? "error" : "connected";
   await prisma.integration.update({
     where: { id: integration.id },
     data: {
-      status: "connected",
+      status: nextIntegrationStatus,
       lastSyncedAt: syncedAt,
       lastError: warnings.length > 0 ? warnings.join("; ").slice(0, 300) : null,
     },
@@ -171,8 +190,8 @@ export async function syncGoogleWorkspaceConnection(
   });
 
   return {
-    synced: true,
-    status: "connected",
+    synced: !allServicesFailed,
+    status: nextIntegrationStatus,
     accountEmail: integration.accountEmail,
     syncedAt: syncedAt.toISOString(),
     services,

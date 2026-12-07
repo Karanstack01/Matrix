@@ -21,6 +21,9 @@ const WRITE_TOOLS = new Set([
   "gmail_send",
   "calendar_create",
   "calendar_update",
+  "calendar_cancel",
+  "drive_delete_file",
+  "sheets_append_row",
 ]);
 
 /**
@@ -74,7 +77,7 @@ export function buildExecutionPlan(
     };
   }
 
-  const steps: PlannedStep[] = intent.suggestedTools.slice(0, 3).map((tool, index) => ({
+  const steps: PlannedStep[] = intent.suggestedTools.slice(0, 5).map((tool, index) => ({
     stepNumber: index + 1,
     title: `Execute authorized tool: ${tool}`,
     agent: intent.specialistAgent,

@@ -3,7 +3,6 @@
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
-  Bot,
   Check,
   CheckCircle2,
   Clock,
@@ -29,6 +28,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import { MatrixOrb } from "@/components/Brand";
 import type {
   FlowEdge,
   FlowNode,
@@ -156,7 +156,7 @@ function StepIcon({ type, size = 15 }: { type: FlowNodeType; size?: number }) {
     case "action_google_sheet":
       return <Table2 size={size} />;
     case "ai_agent":
-      return <Bot size={size} />;
+      return <MatrixOrb size={Math.max(18, size + 3)} />;
     case "action_http":
       return <Globe size={size} />;
     case "note":
@@ -251,9 +251,25 @@ export function createDefaultNode(type: FlowNodeType, x: number, y: number): Flo
         id,
         type,
         label: "Depends on",
-        subtitle: "Branch True / False",
+        subtitle: "Add conditions & branch flow",
         position: { x, y },
-        config: { fieldPath: "trigger.email", operator: "not_empty", compareValue: "" },
+        config: {
+          fieldPath: "trigger.email",
+          operator: "not_empty",
+          compareValue: "",
+          logicCombinator: "all",
+          conditions: [
+            {
+              id: `cond_${Date.now().toString(36).slice(-4)}`,
+              fieldPath: "trigger.email",
+              operator: "not_empty",
+              compareValue: "",
+            },
+          ],
+          trueLabel: "True",
+          falseLabel: "False",
+          continueBothBranches: false,
+        },
       };
     case "logic_delay":
       return {
@@ -284,12 +300,17 @@ export function createDefaultNode(type: FlowNodeType, x: number, y: number): Flo
         id,
         type,
         label: "Generate Document",
-        subtitle: "Structured Markdown",
+        subtitle: "Create real PDF / DOCX / Doc",
         position: { x, y },
         config: {
           docType: "process_workflow",
-          titleTemplate: "Workflow Report — {{trigger.name}}",
-          objectiveTemplate: "{{ai.text}}",
+          docOutputFormat: "pdf",
+          docGenerationMode: "ai_generate",
+          saveToFiles: true,
+          saveToGoogleDrive: false,
+          titleTemplate: "Workflow Document — {{trigger.name}}",
+          objectiveTemplate: "{{ai.personalizedBody}}{{ai.text}}",
+          contentTemplate: "",
         },
       };
     case "action_http":
@@ -318,11 +339,24 @@ export function createDefaultNode(type: FlowNodeType, x: number, y: number): Flo
 }
 
 const NODE_WIDTH = 264;
+const PORT_IN_Y_STANDARD = 36;
+const PORT_IN_Y_COMPACT = 30;
+const PORT_COND_TRUE_Y_STANDARD = 28;
+const PORT_COND_FALSE_Y_STANDARD = 60;
+const PORT_COND_TRUE_Y_COMPACT = 22;
+const PORT_COND_FALSE_Y_COMPACT = 48;
 
-function getNodeHeightEstimate(node: FlowNode, compact: boolean): number {
-  if (compact) return 78;
-  if (node.type === "note") return 118;
-  return 134;
+function getPortY(node: FlowNode, side: "in" | "out", handle: string, compact: boolean): number {
+  if (side === "in") {
+    return compact ? PORT_IN_Y_COMPACT : PORT_IN_Y_STANDARD;
+  }
+  if (node.type === "logic_condition") {
+    if (handle === "false") {
+      return compact ? PORT_COND_FALSE_Y_COMPACT : PORT_COND_FALSE_Y_STANDARD;
+    }
+    return compact ? PORT_COND_TRUE_Y_COMPACT : PORT_COND_TRUE_Y_STANDARD;
+  }
+  return compact ? PORT_IN_Y_COMPACT : PORT_IN_Y_STANDARD;
 }
 
 function getPortOffset(
@@ -331,20 +365,12 @@ function getPortOffset(
   handle: string,
   compact: boolean,
 ): { x: number; y: number } {
-  const h = getNodeHeightEstimate(node, compact);
+  const relY = getPortY(node, side, handle, compact);
   if (side === "in") {
-    return { x: node.position.x, y: node.position.y + Math.round(h / 2) };
+    // Connects cleanly to outer left rim of the input handle circle (-left-2.5 => center x, radius 10px)
+    return { x: node.position.x - 10, y: node.position.y + relY };
   }
-  if (node.type === "logic_condition") {
-    return {
-      x: node.position.x + NODE_WIDTH,
-      y:
-        handle === "false"
-          ? node.position.y + Math.round(h * 0.72)
-          : node.position.y + Math.round(h * 0.34),
-    };
-  }
-  return { x: node.position.x + NODE_WIDTH, y: node.position.y + Math.round(h / 2) };
+  return { x: node.position.x + NODE_WIDTH + 9, y: node.position.y + relY };
 }
 
 function buildEdgeSvgPath(
@@ -420,6 +446,7 @@ interface FlowCanvasProps {
   onNodesChange: (nodes: FlowNode[], recordHistory?: boolean) => void;
   onEdgesChange: (edges: FlowEdge[], recordHistory?: boolean) => void;
   onAddNode: (type: FlowNodeType, x?: number, y?: number) => void;
+  onQuickConnectNode?: (nodeId: string) => void;
   onDeleteNode: (id: string) => void;
   onAutoLayout: () => void;
   onOpenAiBuilder: () => void;
@@ -453,6 +480,7 @@ export function FlowCanvas({
   onNodesChange,
   onEdgesChange,
   onAddNode,
+  onQuickConnectNode,
   onDeleteNode,
   onAutoLayout,
   onOpenAiBuilder,
@@ -470,6 +498,9 @@ export function FlowCanvas({
     handle: string;
     x: number;
     y: number;
+    startedAtX: number;
+    startedAtY: number;
+    sticky?: boolean;
   } | null>(null);
   const [pointerWorld, setPointerWorld] = useState<{ x: number; y: number } | null>(null);
 
@@ -539,13 +570,24 @@ export function FlowCanvas({
     }
   };
 
-  const handleCanvasPointerUp = () => {
+  const handleCanvasPointerUp = (e?: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragStateRef.current;
     if (drag?.kind === "node" && drag.moved) {
       onNodesChange(nodes, true);
     }
     dragStateRef.current = null;
     if (connectingFrom) {
+      if (e) {
+        const dist = Math.hypot(
+          e.clientX - connectingFrom.startedAtX,
+          e.clientY - connectingFrom.startedAtY,
+        );
+        // Click without dragging toggles click-to-connect mode so trackpad/click users can simply click a target node
+        if (dist <= 6 && !connectingFrom.sticky) {
+          setConnectingFrom({ ...connectingFrom, sticky: true });
+          return;
+        }
+      }
       setConnectingFrom(null);
       setPointerWorld(null);
     }
@@ -553,10 +595,9 @@ export function FlowCanvas({
 
   const completeConnection = (targetNodeId: string) => {
     if (!connectingFrom || connectingFrom.nodeId === targetNodeId) {
-      setConnectingFrom(null);
-      setPointerWorld(null);
       return;
     }
+    const sourceNode = nodes.find((n) => n.id === connectingFrom.nodeId);
     const alreadyExists = edges.some(
       (e) =>
         e.source === connectingFrom.nodeId &&
@@ -566,15 +607,15 @@ export function FlowCanvas({
     if (!alreadyExists) {
       const label =
         connectingFrom.handle === "true"
-          ? "True"
+          ? sourceNode?.config.trueLabel?.trim() || "True"
           : connectingFrom.handle === "false"
-            ? "False"
+            ? sourceNode?.config.falseLabel?.trim() || "False"
             : undefined;
       onEdgesChange(
         [
           ...edges,
           {
-            id: `edge_${Date.now().toString(36)}`,
+            id: `edge_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
             source: connectingFrom.nodeId,
             sourceHandle: connectingFrom.handle,
             target: targetNodeId,
@@ -639,12 +680,45 @@ export function FlowCanvas({
               tone: "border-[#324635] bg-[#162018] text-[#c6f879]",
             },
           ];
-        case "logic_condition":
+        case "logic_condition": {
+          const rules =
+            node.config.conditions && node.config.conditions.length > 0
+              ? node.config.conditions
+              : [
+                  {
+                    id: "default",
+                    fieldPath: node.config.fieldPath || "field",
+                    operator: node.config.operator || "not_empty",
+                    compareValue: node.config.compareValue || "",
+                  },
+                ];
+          const primaryRule = rules[0]!;
           return [
             {
-              text: `${node.config.fieldPath || "field"} ${node.config.operator || "not_empty"} ${node.config.compareValue || ""}`.trim(),
+              text:
+                rules.length > 1
+                  ? `${rules.length} rules (${(node.config.logicCombinator ?? "all").toUpperCase()})`
+                  : `${primaryRule.fieldPath} ${primaryRule.operator} ${primaryRule.compareValue || ""}`.trim(),
               tone: "border-sky-500/35 bg-sky-500/15 text-[#dce7da]",
             },
+            ...(node.config.continueBothBranches
+              ? [{ text: "Continue Both", tone: "border-[#c6f879]/40 bg-[#213123] text-[#c6f879]" }]
+              : []),
+          ];
+        }
+        case "action_document":
+          return [
+            {
+              text: (node.config.docOutputFormat || "pdf").toUpperCase(),
+              tone: "border-indigo-500/35 bg-indigo-500/15 text-indigo-300",
+            },
+            {
+              text: node.config.docGenerationMode === "ai_generate" ? "AI Document" : "Template Doc",
+              tone: "border-[#324635] bg-[#162018] text-[#c6f879]",
+            },
+            ...(node.config.saveToGoogleDrive
+              ? [{ text: "+ Google Drive", tone: "border-emerald-500/35 bg-emerald-500/10 text-emerald-300" }]
+              : []),
           ];
         case "trigger_webhook":
           return [
@@ -894,6 +968,11 @@ export function FlowCanvas({
           onPointerUp={handleCanvasPointerUp}
           onPointerDown={(e) => {
             if (e.target === canvasRef.current || (e.target as HTMLElement).dataset.canvasBg === "true") {
+              if (connectingFrom) {
+                setConnectingFrom(null);
+                setPointerWorld(null);
+                return;
+              }
               onSelectNode(null);
               dragStateRef.current = {
                 kind: "pan",
@@ -917,8 +996,14 @@ export function FlowCanvas({
         >
           <div data-canvas-bg="true" className="absolute inset-0" />
 
+          {connectingFrom && (
+            <div className="pointer-events-none absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-full border border-[#c6f879]/60 bg-[#101812]/95 px-4 py-1.5 text-[11px] font-bold text-[#c6f879] shadow-lg">
+              Click or drop onto any target step to connect ({connectingFrom.handle.toUpperCase()}) · Click empty canvas to cancel
+            </div>
+          )}
+
           {/* Floating Left Palette: Workflow Steps */}
-          <div className="absolute left-3 top-3 z-20 w-[238px] rounded-2xl border border-[#263629] bg-[#101812] p-3.5 shadow-xl">
+          <div className="matrix-glass-card absolute left-3 top-3 z-20 w-[238px] rounded-2xl border border-[#263629]/80 bg-[#101812]/82 p-3.5 shadow-xl backdrop-blur-xl">
             <div className="flex items-center justify-between">
               <div>
                 <div className="text-xs font-extrabold text-white">Workflow Steps</div>
@@ -1072,6 +1157,10 @@ export function FlowCanvas({
               const trace = stepTraces[node.id];
               const chips = renderNodeChips(node);
               const meta = PALETTE_STEPS.find((p) => p.type === node.type);
+              const isDisconnected =
+                !node.type.startsWith("trigger_") &&
+                node.type !== "note" &&
+                !edges.some((e) => e.target === node.id);
 
               return (
                 <div
@@ -1083,6 +1172,10 @@ export function FlowCanvas({
                   }}
                   onPointerDown={(e) => {
                     e.stopPropagation();
+                    if (connectingFrom && connectingFrom.nodeId !== node.id) {
+                      completeConnection(node.id);
+                      return;
+                    }
                     onSelectNode(node.id);
                     dragStateRef.current = {
                       kind: "node",
@@ -1094,17 +1187,28 @@ export function FlowCanvas({
                       moved: false,
                     };
                   }}
-                  className={`group absolute rounded-xl border bg-[#101812] p-3 shadow-lg transition-shadow ${
-                    selected
-                      ? "border-[#c6f879] ring-2 ring-[#c6f879]/25"
-                      : trace?.status === "failed"
-                        ? "border-rose-500/70"
-                        : trace?.status === "completed"
-                          ? "border-emerald-500/60"
-                          : "border-[#2a3b2d] hover:border-[#4b6950]"
+                  onPointerUp={(e) => {
+                    if (connectingFrom && connectingFrom.nodeId !== node.id) {
+                      e.stopPropagation();
+                      dragStateRef.current = null;
+                      completeConnection(node.id);
+                    }
+                  }}
+                  className={`matrix-glass-card group absolute rounded-xl border bg-[#101812]/80 p-3 shadow-lg backdrop-blur-xl transition-all duration-200 ${
+                    connectingFrom && connectingFrom.nodeId !== node.id && node.type !== "note"
+                      ? "cursor-crosshair border-sky-400/70 hover:border-[#c6f879] hover:ring-2 hover:ring-[#c6f879]/35"
+                      : selected
+                        ? "border-[#c6f879] ring-2 ring-[#c6f879]/25"
+                        : trace?.status === "failed"
+                          ? "border-rose-500/70"
+                          : trace?.status === "completed"
+                            ? "border-emerald-500/60"
+                            : isDisconnected
+                              ? "border-amber-500/60"
+                              : "border-[#2a3b2d]/85 hover:border-[#4b6950]"
                   }`}
                 >
-                  {/* Input Port Handle (left edge) */}
+                  {/* Input Port Handle (left edge — exact pixel Y matches SVG edge path) */}
                   {node.type !== "note" && (
                     <button
                       type="button"
@@ -1113,8 +1217,9 @@ export function FlowCanvas({
                         e.stopPropagation();
                         completeConnection(node.id);
                       }}
-                      title="Drop connection here"
-                      className="absolute -left-2.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full border border-[#3d5642] bg-[#0a0f0b] text-[#c6f879] hover:border-[#c6f879]"
+                      style={{ top: `${getPortY(node, "in", "default", compact)}px` }}
+                      title="Drop or click to connect here"
+                      className="matrix-flow-port absolute -left-2.5 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full border border-[#3d5642] bg-[#0a0f0b] text-[#c6f879] shadow-sm transition-transform hover:scale-110 hover:border-[#c6f879]"
                     >
                       <span className="h-2 w-2 rounded-full bg-current" />
                     </button>
@@ -1155,8 +1260,22 @@ export function FlowCanvas({
                   </div>
 
                   {/* Field Chips & Trace Status in Standard View */}
-                  {!compact && chips.length > 0 && (
+                  {!compact && (chips.length > 0 || isDisconnected) && (
                     <div className="mt-2.5 flex flex-wrap gap-1">
+                      {isDisconnected && (
+                        <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onQuickConnectNode?.(node.id);
+                          }}
+                          title="Auto-connect from previous step"
+                          className="rounded border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-200 hover:border-[#c6f879] hover:text-[#c6f879]"
+                        >
+                          Unconnected · Connect ↗
+                        </button>
+                      )}
                       {chips.map((c, idx) => (
                         <span
                           key={idx}
@@ -1198,7 +1317,7 @@ export function FlowCanvas({
                     </div>
                   )}
 
-                  {/* Output Port Handles (right edge) */}
+                  {/* Output Port Handles (right edge — exact pixel Y matches SVG edge path) */}
                   {node.type !== "note" &&
                     (node.type === "logic_condition" ? (
                       <>
@@ -1207,27 +1326,53 @@ export function FlowCanvas({
                           onPointerDown={(e) => {
                             e.stopPropagation();
                             const pt = getPortOffset(node, "out", "true", compact);
-                            setConnectingFrom({ nodeId: node.id, handle: "true", ...pt });
+                            setConnectingFrom({
+                              nodeId: node.id,
+                              handle: "true",
+                              startedAtX: e.clientX,
+                              startedAtY: e.clientY,
+                              ...pt,
+                            });
                             setPointerWorld(pt);
                           }}
-                          title="Drag True branch connection"
-                          className="absolute -right-2.5 top-[34%] flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full border border-emerald-500/60 bg-[#0a0f0b] text-emerald-400 hover:border-[#c6f879]"
+                          style={{ top: `${getPortY(node, "out", "true", compact)}px` }}
+                          title="Drag or click to connect True branch"
+                          className="matrix-flow-port absolute -right-2.5 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full border border-emerald-500/60 bg-[#0a0f0b] text-emerald-400 shadow-sm transition-transform hover:scale-110 hover:border-[#c6f879]"
                         >
                           <span className="h-2 w-2 rounded-full bg-current" />
                         </button>
+                        <span
+                          style={{ top: `${getPortY(node, "out", "true", compact)}px` }}
+                          className="font-mono-label pointer-events-none absolute right-3.5 -translate-y-1/2 rounded bg-[#0a0f0b]/90 px-1 text-[8px] font-bold text-emerald-300"
+                        >
+                          {node.config.trueLabel || "IF"}
+                        </span>
                         <button
                           type="button"
                           onPointerDown={(e) => {
                             e.stopPropagation();
                             const pt = getPortOffset(node, "out", "false", compact);
-                            setConnectingFrom({ nodeId: node.id, handle: "false", ...pt });
+                            setConnectingFrom({
+                              nodeId: node.id,
+                              handle: "false",
+                              startedAtX: e.clientX,
+                              startedAtY: e.clientY,
+                              ...pt,
+                            });
                             setPointerWorld(pt);
                           }}
-                          title="Drag False branch connection"
-                          className="absolute -right-2.5 top-[72%] flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full border border-amber-500/60 bg-[#0a0f0b] text-amber-400 hover:border-[#c6f879]"
+                          style={{ top: `${getPortY(node, "out", "false", compact)}px` }}
+                          title="Drag or click to connect False / Else branch"
+                          className="matrix-flow-port absolute -right-2.5 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full border border-amber-500/60 bg-[#0a0f0b] text-amber-400 shadow-sm transition-transform hover:scale-110 hover:border-[#c6f879]"
                         >
                           <span className="h-2 w-2 rounded-full bg-current" />
                         </button>
+                        <span
+                          style={{ top: `${getPortY(node, "out", "false", compact)}px` }}
+                          className="font-mono-label pointer-events-none absolute right-3.5 -translate-y-1/2 rounded bg-[#0a0f0b]/90 px-1 text-[8px] font-bold text-amber-300"
+                        >
+                          {node.config.falseLabel || "ELSE"}
+                        </span>
                       </>
                     ) : (
                       <button
@@ -1235,11 +1380,18 @@ export function FlowCanvas({
                         onPointerDown={(e) => {
                           e.stopPropagation();
                           const pt = getPortOffset(node, "out", "default", compact);
-                          setConnectingFrom({ nodeId: node.id, handle: "default", ...pt });
+                          setConnectingFrom({
+                            nodeId: node.id,
+                            handle: "default",
+                            startedAtX: e.clientX,
+                            startedAtY: e.clientY,
+                            ...pt,
+                          });
                           setPointerWorld(pt);
                         }}
-                        title="Drag to connect next step"
-                        className="absolute -right-2.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full border border-[#3d5642] bg-[#0a0f0b] text-[#c6f879] hover:border-[#c6f879]"
+                        style={{ top: `${getPortY(node, "out", "default", compact)}px` }}
+                        title="Drag or click to connect next step"
+                        className="matrix-flow-port absolute -right-2.5 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full border border-[#3d5642] bg-[#0a0f0b] text-[#c6f879] shadow-sm transition-transform hover:scale-110 hover:border-[#c6f879]"
                       >
                         <span className="h-2 w-2 rounded-full bg-current" />
                       </button>

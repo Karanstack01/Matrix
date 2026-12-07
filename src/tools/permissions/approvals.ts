@@ -1,5 +1,9 @@
 import crypto from "node:crypto";
 import { assertTenantOwnership, getDb, type AuthContext } from "../../database/client";
+import {
+  extractFlowApprovalMetadata,
+  syncWorkflowRunApprovalOutcome,
+} from "../../flows/approval-sync";
 import { recordAuditLog } from "../../observability/audit";
 import { MatrixError } from "../../shared/errors";
 import type { ToolActionPreview, ToolRisk } from "../registry/types";
@@ -76,10 +80,39 @@ export async function rejectApproval(
     });
   }
 
-  const updated = await prisma.approval.update({
-    where: { id: approvalId },
+  const flowMeta = extractFlowApprovalMetadata(record.payloadJson);
+  const claimed = await prisma.approval.updateMany({
+    where: {
+      id: approvalId,
+      tenantId: ctx.tenantId,
+      userId: ctx.userId,
+      status: { in: ["pending", "failed"] },
+    },
     data: { status: "rejected", decidedAt: new Date() },
   });
+  if (claimed.count === 0) {
+    throw new MatrixError({
+      code: "VALIDATION_ERROR",
+      statusCode: 409,
+      message: `Approval "${approvalId}" has already been claimed or decided.`,
+    });
+  }
+
+  const updated = await prisma.approval.findUniqueOrThrow({
+    where: { id: approvalId },
+  });
+
+  if (flowMeta?.flowRunId) {
+    await syncWorkflowRunApprovalOutcome({
+      tenantId: ctx.tenantId,
+      userId: ctx.userId,
+      flowRunId: flowMeta.flowRunId,
+      flowId: flowMeta.flowId,
+      flowNodeId: flowMeta.flowNodeId,
+      approvalId,
+      outcome: "rejected",
+    });
+  }
 
   await recordAuditLog({
     tenantId: ctx.tenantId,

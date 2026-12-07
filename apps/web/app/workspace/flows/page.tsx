@@ -725,6 +725,8 @@ export default function FlowsAutomationStudioPage() {
                     formSlug={activeFlow.formSlug}
                     agents={agents}
                     models={configuredModels}
+                    allNodes={nodes}
+                    edges={edges}
                     upstreamNodes={upstreamForSelected}
                     trace={latestStepTraces[selectedNode.id]}
                     onUpdateNode={(nextNode) =>
@@ -734,6 +736,147 @@ export default function FlowsAutomationStudioPage() {
                         true,
                       )
                     }
+                    onEdgesChange={(nextEdges) => commitGraphState(nodes, nextEdges, true)}
+                    onCreateConnectedStep={(sourceId, handle, targetType) => {
+                      const src = nodes.find((n) => n.id === sourceId);
+                      if (!src) return;
+                      const sameHandleCount = edges.filter(
+                        (e) => e.source === sourceId && e.sourceHandle === handle,
+                      ).length;
+                      const yShift =
+                        handle === "true"
+                          ? -105 + sameHandleCount * 150
+                          : handle === "false"
+                            ? 115 + sameHandleCount * 150
+                            : sameHandleCount * 150;
+                      const createdBase = createDefaultNode(
+                        targetType,
+                        src.position.x + 330,
+                        Math.max(40, src.position.y + yShift),
+                      );
+                      const created: FlowNode = {
+                        ...createdBase,
+                        id: `${createdBase.id}_${Math.random().toString(36).slice(2, 5)}`,
+                      };
+                      const label =
+                        handle === "true"
+                          ? src.config.trueLabel?.trim() || "True"
+                          : handle === "false"
+                            ? src.config.falseLabel?.trim() || "False"
+                            : undefined;
+                      const nextEdge: FlowEdge = {
+                        id: `edge_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+                        source: sourceId,
+                        sourceHandle: handle,
+                        target: created.id,
+                        targetHandle: "default",
+                        ...(label ? { label } : {}),
+                      };
+                      commitGraphState([...nodes, created], [...edges, nextEdge], true);
+                      setSelectedNodeId(created.id);
+                    }}
+                    onCreateConditionBranches={(conditionNodeId, opts) => {
+                      const cond = nodes.find((n) => n.id === conditionNodeId);
+                      if (!cond) return;
+                      let workingNodes = [...nodes];
+                      let workingEdges = [...edges];
+                      const rand = () => Math.random().toString(36).slice(2, 5);
+
+                      const ensureBranchNode = (
+                        handle: "true" | "false",
+                        stepType: FlowNodeType | undefined,
+                        yOffset: number,
+                      ): string | null => {
+                        const existingEdge = workingEdges.find(
+                          (e) => e.source === cond.id && e.sourceHandle === handle,
+                        );
+                        if (existingEdge) return existingEdge.target;
+                        if (!stepType) return null;
+
+                        const base = createDefaultNode(
+                          stepType,
+                          cond.position.x + 330,
+                          Math.max(40, cond.position.y + yOffset),
+                        );
+                        const branchNode: FlowNode = {
+                          ...base,
+                          id: `${base.id}_${handle}_${rand()}`,
+                          subtitle: `${handle === "true" ? "If matched" : "Else"} · ${base.subtitle || ""}`.trim(),
+                        };
+                        const label =
+                          handle === "true"
+                            ? cond.config.trueLabel?.trim() || "True"
+                            : cond.config.falseLabel?.trim() || "False";
+                        workingNodes = [...workingNodes, branchNode];
+                        workingEdges = [
+                          ...workingEdges,
+                          {
+                            id: `edge_${Date.now().toString(36)}_${handle}_${rand()}`,
+                            source: cond.id,
+                            sourceHandle: handle,
+                            target: branchNode.id,
+                            targetHandle: "default",
+                            label,
+                          },
+                        ];
+                        return branchNode.id;
+                      };
+
+                      const trueId = ensureBranchNode("true", opts.trueType, -105);
+                      const falseId = ensureBranchNode("false", opts.falseType, 115);
+
+                      if (opts.mergeBoth && opts.continueType && trueId && falseId) {
+                        const findLeaf = (startId: string): string => {
+                          let curr = startId;
+                          const seen = new Set<string>([curr]);
+                          while (true) {
+                            const out = workingEdges.find((e) => e.source === curr);
+                            if (!out || seen.has(out.target)) break;
+                            seen.add(out.target);
+                            curr = out.target;
+                          }
+                          return curr;
+                        };
+                        const leftLeaf = findLeaf(trueId);
+                        const rightLeaf = findLeaf(falseId);
+                        const contBase = createDefaultNode(
+                          opts.continueType,
+                          cond.position.x + 670,
+                          cond.position.y,
+                        );
+                        const contNode: FlowNode = {
+                          ...contBase,
+                          id: `${contBase.id}_merge_${rand()}`,
+                        };
+                        workingNodes = [...workingNodes, contNode];
+                        workingEdges = [
+                          ...workingEdges,
+                          {
+                            id: `edge_${Date.now().toString(36)}_m1_${rand()}`,
+                            source: leftLeaf,
+                            sourceHandle: "default",
+                            target: contNode.id,
+                            targetHandle: "default",
+                          },
+                          ...(rightLeaf !== leftLeaf
+                            ? [
+                                {
+                                  id: `edge_${Date.now().toString(36)}_m2_${rand()}`,
+                                  source: rightLeaf,
+                                  sourceHandle: "default",
+                                  target: contNode.id,
+                                  targetHandle: "default",
+                                },
+                              ]
+                            : []),
+                        ];
+                        commitGraphState(workingNodes, workingEdges, true);
+                        setSelectedNodeId(contNode.id);
+                        return;
+                      }
+
+                      commitGraphState(workingNodes, workingEdges, true);
+                    }}
                     onClose={() => setSelectedNodeId(null)}
                   />
                 ) : null
@@ -763,31 +906,133 @@ export default function FlowsAutomationStudioPage() {
                 commitGraphState(nodes, nextEdges, recordHistory)
               }
               onAddNode={(type: FlowNodeType, x?: number, y?: number) => {
-                const last = nodes[nodes.length - 1];
-                const nx = x ?? (last ? last.position.x + 330 : 80);
-                const ny = y ?? (last ? last.position.y : 160);
-                const created = createDefaultNode(type, nx, ny);
+                const selectedSource =
+                  selectedNode && selectedNode.type !== "note" ? selectedNode : null;
+                const fallbackSource = [...nodes].reverse().find((n) => n.type !== "note") ?? null;
+                const parent = type.startsWith("trigger_") ? null : (selectedSource ?? fallbackSource);
+
+                let sourceHandle = "default";
+                let edgeLabel: string | undefined;
+                let autoYOffset = 0;
+
+                if (parent?.type === "logic_condition") {
+                  const hasTrue = edges.some(
+                    (e) => e.source === parent.id && e.sourceHandle === "true",
+                  );
+                  const hasFalse = edges.some(
+                    (e) => e.source === parent.id && e.sourceHandle === "false",
+                  );
+                  if (!hasTrue) {
+                    sourceHandle = "true";
+                    edgeLabel = parent.config.trueLabel?.trim() || "True";
+                    autoYOffset = -95;
+                  } else if (!hasFalse) {
+                    sourceHandle = "false";
+                    edgeLabel = parent.config.falseLabel?.trim() || "False";
+                    autoYOffset = 115;
+                  } else {
+                    sourceHandle = "true";
+                    edgeLabel = parent.config.trueLabel?.trim() || "True";
+                  }
+                }
+
+                const nx = x ?? (parent ? parent.position.x + 330 : 80);
+                const ny = y ?? (parent ? Math.max(40, parent.position.y + autoYOffset) : 160);
+                const createdBase = createDefaultNode(type, nx, ny);
+                const created: FlowNode = {
+                  ...createdBase,
+                  id: `${createdBase.id}_${Math.random().toString(36).slice(2, 5)}`,
+                };
                 const nextNodes = [...nodes, created];
                 const nextEdges =
-                  last && type !== "note" && last.type !== "note"
+                  parent && type !== "note"
                     ? [
                         ...edges,
                         {
-                          id: `edge_${Date.now().toString(36)}`,
-                          source: last.id,
-                          sourceHandle: last.type === "logic_condition" ? "true" : "default",
+                          id: `edge_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+                          source: parent.id,
+                          sourceHandle,
                           target: created.id,
                           targetHandle: "default",
+                          ...(edgeLabel ? { label: edgeLabel } : {}),
                         },
                       ]
                     : edges;
                 commitGraphState(nextNodes, nextEdges, true);
                 setSelectedNodeId(created.id);
               }}
+              onQuickConnectNode={(nodeId) => {
+                const target = nodes.find((n) => n.id === nodeId);
+                if (!target || target.type === "note") return;
+                const candidates = nodes
+                  .filter((n) => n.id !== nodeId && n.type !== "note")
+                  .sort((a, b) => a.position.x - b.position.x);
+                const upstream =
+                  [...candidates].reverse().find((n) => n.position.x <= target.position.x) ??
+                  candidates[candidates.length - 1];
+                if (!upstream) return;
+                const already = edges.some(
+                  (e) => e.source === upstream.id && e.target === nodeId,
+                );
+                if (already) return;
+                let sourceHandle = "default";
+                let label: string | undefined;
+                if (upstream.type === "logic_condition") {
+                  const hasTrue = edges.some(
+                    (e) => e.source === upstream.id && e.sourceHandle === "true",
+                  );
+                  sourceHandle = hasTrue ? "false" : "true";
+                  label =
+                    sourceHandle === "true"
+                      ? upstream.config.trueLabel?.trim() || "True"
+                      : upstream.config.falseLabel?.trim() || "False";
+                }
+                commitGraphState(
+                  nodes,
+                  [
+                    ...edges,
+                    {
+                      id: `edge_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+                      source: upstream.id,
+                      sourceHandle,
+                      target: nodeId,
+                      targetHandle: "default",
+                      ...(label ? { label } : {}),
+                    },
+                  ],
+                  true,
+                );
+              }}
               onDeleteNode={(id) => {
+                const incoming = edges.filter((e) => e.target === id);
+                const outgoing = edges.filter((e) => e.source === id);
+                const bridged: FlowEdge[] = [];
+                if (incoming.length === 1 && outgoing.length >= 1) {
+                  const inc = incoming[0]!;
+                  for (const out of outgoing) {
+                    if (
+                      inc.source !== out.target &&
+                      !edges.some(
+                        (e) =>
+                          e.source === inc.source &&
+                          e.sourceHandle === inc.sourceHandle &&
+                          e.target === out.target,
+                      )
+                    ) {
+                      bridged.push({
+                        id: `edge_bridge_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+                        source: inc.source,
+                        sourceHandle: inc.sourceHandle,
+                        target: out.target,
+                        targetHandle: out.targetHandle,
+                        ...(inc.label ? { label: inc.label } : {}),
+                      });
+                    }
+                  }
+                }
                 commitGraphState(
                   nodes.filter((n) => n.id !== id),
-                  edges.filter((e) => e.source !== id && e.target !== id),
+                  [...edges.filter((e) => e.source !== id && e.target !== id), ...bridged],
                   true,
                 );
                 if (selectedNodeId === id) setSelectedNodeId(null);
@@ -1060,6 +1305,17 @@ export default function FlowsAutomationStudioPage() {
                                 {st.status} · {st.durationMs}ms
                               </span>
                             </div>
+                            {typeof st.output?.downloadUrl === "string" && (
+                              <a
+                                href={st.output.downloadUrl}
+                                className="mt-2 inline-flex items-center gap-1.5 rounded bg-[#c6f879] px-2.5 py-1 text-[10px] font-extrabold text-[#0b140a] hover:brightness-105"
+                              >
+                                <Download size={11} /> Download{" "}
+                                {typeof st.output.filename === "string"
+                                  ? st.output.filename
+                                  : "Generated Document"}
+                              </a>
+                            )}
                             <pre className="mt-2 max-h-36 overflow-auto font-mono text-[10px] text-[#9eb6a0]">
                               {JSON.stringify(st.output, null, 2)}
                             </pre>

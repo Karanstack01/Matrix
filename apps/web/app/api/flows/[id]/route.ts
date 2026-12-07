@@ -10,7 +10,7 @@ import {
   getOwnedFlow,
   sanitizeFlowRecord,
 } from "@matrix/flows/service";
-import { extractFlowFormConfig, UpdateFlowSchema } from "@matrix/flows/types";
+import { extractFlowFormConfig, UpdateFlowSchema, type FlowNode } from "@matrix/flows/types";
 import { recordAuditLog } from "@matrix/observability/audit";
 import { MatrixError } from "@matrix/shared/errors";
 
@@ -25,7 +25,16 @@ export const PATCH = withDynamicApiHandler(async (req, { requestId, params }) =>
   const existing = await getOwnedFlow(auth, params.id);
   const body = await parseValidatedBody(req, UpdateFlowSchema);
 
-  const nextNodes = body.nodes ?? JSON.parse(existing.nodesJson);
+  let existingNodes: FlowNode[] = [];
+  if (!body.nodes) {
+    try {
+      const parsed = JSON.parse(existing.nodesJson);
+      existingNodes = Array.isArray(parsed) ? (parsed as FlowNode[]) : [];
+    } catch {
+      existingNodes = [];
+    }
+  }
+  const nextNodes = body.nodes ?? existingNodes;
   const hasFormNode = Boolean(extractFlowFormConfig(nextNodes));
 
   let nextFormSlug =

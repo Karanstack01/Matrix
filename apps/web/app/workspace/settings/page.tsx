@@ -12,12 +12,60 @@ import {
   Power,
   RefreshCw,
   Save,
+  Sparkles,
   TestTube2,
   Trash2,
   X,
 } from "lucide-react";
 import { useWorkspace } from "@/components/WorkspaceProvider";
 import { WorkspaceShell } from "@/components/WorkspaceShell";
+
+interface ProviderUsageSummary {
+  providerId: string;
+  requests: number;
+  successCount: number;
+  failoverCount: number;
+  errorCount: number;
+  successRatePct: number;
+  avgLatencyMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number;
+  last24hRequests: number;
+  lastUsedAt: string | null;
+  lastErrorCode: string | null;
+  circuitState: "closed" | "open" | "half_open";
+  circuitFailures: number;
+}
+
+interface ProviderTestDiagnostics {
+  ok: boolean;
+  latencyMs?: number;
+  errorCode?: string;
+  message?: string;
+  modelTested?: string;
+  keyValid?: boolean;
+  inferenceOk?: boolean;
+  availableModelsCount?: number;
+  keySource?: "saved" | "env_fallback";
+  rateLimit?: {
+    remainingRequests?: string;
+    remainingTokens?: string;
+    resetRequests?: string;
+  };
+  sampleUsage?: {
+    inputTokens?: number;
+    outputTokens?: number;
+  };
+  autoUpdatedModel?: string;
+}
+
+interface DiscoveredModelOption {
+  id: string;
+  displayName: string;
+  capabilities: string[];
+  contextWindow?: number;
+}
 
 interface SavedProvider {
   id: string;
@@ -32,6 +80,7 @@ interface SavedProvider {
   keyStatus?: "saved" | "decrypt_error" | "env_fallback" | "missing";
   lastHealthStatus?: string | null;
   lastHealthMessage?: string | null;
+  usageSummary?: ProviderUsageSummary | null;
 }
 
 const PROVIDER_DEFAULTS: Record<string, string> = {
@@ -52,10 +101,17 @@ export default function SettingsPage() {
   const [displayName, setDisplayName] = useState("OpenAI");
   const [apiKey, setApiKey] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
-  const [defaultModel, setDefaultModel] = useState("gpt-4.1-mini");
+  const [defaultModel, setDefaultModel] = useState("auto");
+  const [customModelMode, setCustomModelMode] = useState(false);
   const [allowFailover, setAllowFailover] = useState(true);
   const [priority, setPriority] = useState<number>(10);
   const [statusMsg, setStatusMsg] = useState<{ text: string; tone?: "ok" | "error" } | null>(null);
+  const [formDiscoveredModels, setFormDiscoveredModels] = useState<DiscoveredModelOption[]>([]);
+  const [formDiscoveryMeta, setFormDiscoveryMeta] = useState<{
+    source?: string;
+    recommendedModelId?: string;
+  } | null>(null);
+  const [discoveringFormModels, setDiscoveringFormModels] = useState(false);
 
   // Per-provider inline editing, testing & delete confirm state
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -67,6 +123,11 @@ export default function SettingsPage() {
   const [editAllowFailover, setEditAllowFailover] = useState(true);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [testResultsById, setTestResultsById] = useState<Record<string, ProviderTestDiagnostics>>({});
+  const [discoveredModelsById, setDiscoveredModelsById] = useState<
+    Record<string, DiscoveredModelOption[]>
+  >({});
+  const [discoveringEditId, setDiscoveringEditId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const [language, setLanguage] = useState<"en" | "hinglish">("en");
@@ -105,9 +166,96 @@ export default function SettingsPage() {
     load(false).catch(() => undefined);
   }, [load]);
 
+  const discoverFormModels = async (overrideKey?: string) => {
+    setDiscoveringFormModels(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch("/api/providers/discover-models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          providerId,
+          apiKey: (overrideKey ?? apiKey).trim() || undefined,
+          baseUrl: baseUrl.trim() || undefined,
+        }),
+      });
+      const d = (await res.json()) as {
+        ok?: boolean;
+        source?: string;
+        models?: DiscoveredModelOption[];
+        recommendedModelId?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        setStatusMsg({ text: "Failed to check available models for this provider.", tone: "error" });
+        return;
+      }
+      const models = d.models ?? [];
+      setFormDiscoveredModels(models);
+      setFormDiscoveryMeta({ source: d.source, recommendedModelId: d.recommendedModelId });
+      if (d.ok && models.length > 0) {
+        setStatusMsg({
+          text: `Discovered ${models.length} compatible models via live ${providerId} API. Best match: ${d.recommendedModelId}.`,
+          tone: "ok",
+        });
+      } else {
+        setStatusMsg({
+          text: d.error
+            ? `Live model check fell back to catalog (${d.error}). Paste a valid API key or keep Auto-Select.`
+            : "Loaded default catalog models. Paste an API key to query live available models.",
+          tone: d.error ? "error" : "ok",
+        });
+      }
+    } finally {
+      setDiscoveringFormModels(false);
+    }
+  };
+
+  const discoverSavedModels = async (p: SavedProvider) => {
+    setDiscoveringEditId(p.id);
+    setStatusMsg(null);
+    try {
+      const res = await fetch("/api/providers/discover-models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          providerRecordId: p.id,
+          providerId: p.providerId,
+          apiKey: editApiKey.trim() || undefined,
+          baseUrl: editBaseUrl.trim() || undefined,
+        }),
+      });
+      const d = (await res.json()) as {
+        ok?: boolean;
+        source?: string;
+        models?: DiscoveredModelOption[];
+        recommendedModelId?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        setStatusMsg({ text: "Failed to discover models for this provider.", tone: "error" });
+        return;
+      }
+      const models = d.models ?? [];
+      setDiscoveredModelsById((prev) => ({ ...prev, [p.id]: models }));
+      if (d.recommendedModelId && (!editDefaultModel.trim() || editDefaultModel === "auto")) {
+        setEditDefaultModel(d.recommendedModelId);
+      }
+      setStatusMsg({
+        text: d.ok
+          ? `Found ${models.length} live models on ${p.displayName}. Recommended: ${d.recommendedModelId}.`
+          : `Could not query live models (${d.error || "using catalog fallback"}).`,
+        tone: d.ok ? "ok" : "error",
+      });
+    } finally {
+      setDiscoveringEditId(null);
+    }
+  };
+
   const saveProvider = async (e: FormEvent) => {
     e.preventDefault();
     setStatusMsg(null);
+    const trimmedModel = defaultModel.trim() || "auto";
     const res = await fetch("/api/providers", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -116,20 +264,34 @@ export default function SettingsPage() {
         displayName,
         apiKey: apiKey.trim() || undefined,
         baseUrl: baseUrl.trim() || undefined,
-        defaultModel: defaultModel.trim(),
+        defaultModel: trimmedModel,
+        autoSelectModel: trimmedModel.toLowerCase() === "auto",
         enabled: true,
         allowFailover,
         priority: Number(priority) || 10,
       }),
     });
-    const d = (await res.json()) as { error?: { message?: string } };
+    const d = (await res.json()) as {
+      provider?: {
+        defaultModel?: string;
+        autoSelectedModel?: boolean;
+      };
+      error?: { message?: string };
+    };
     if (!res.ok) {
       setStatusMsg({ text: d.error?.message || "Failed to save provider.", tone: "error" });
       return;
     }
     setApiKey("");
+    setCustomModelMode(false);
+    setDefaultModel("auto");
+    setFormDiscoveredModels([]);
+    setFormDiscoveryMeta(null);
+    const selectedModel = d.provider?.defaultModel;
     setStatusMsg({
-      text: `Saved & encrypted ${displayName} configuration server-side.`,
+      text: d.provider?.autoSelectedModel && selectedModel
+        ? `Saved & encrypted ${displayName}. Auto-verified best model: "${selectedModel}".`
+        : `Saved & encrypted ${displayName} configuration (${selectedModel || trimmedModel}).`,
       tone: "ok",
     });
     await load(true);
@@ -252,20 +414,35 @@ export default function SettingsPage() {
 
   const testProvider = async (id: string) => {
     setTestingId(id);
-    setStatusMsg({ text: "Testing provider connection...", tone: "ok" });
+    setStatusMsg({ text: "Testing API key, live available models & quota usage...", tone: "ok" });
     try {
       const res = await fetch(`/api/providers/${id}/test`, { method: "POST" });
       const d = (await res.json()) as {
-        health?: { ok: boolean; latencyMs?: number; message?: string };
+        health?: ProviderTestDiagnostics;
+        usage?: ProviderUsageSummary | null;
+        discoveredModels?: DiscoveredModelOption[];
+        recommendedModelId?: string;
+        discoverySource?: string;
         error?: { message?: string };
       };
       if (!res.ok) {
         setStatusMsg({ text: d.error?.message || "Test failed.", tone: "error" });
       } else {
+        if (d.health) {
+          setTestResultsById((prev) => ({ ...prev, [id]: d.health! }));
+        }
+        if (d.discoveredModels && d.discoveredModels.length > 0) {
+          setDiscoveredModelsById((prev) => ({ ...prev, [id]: d.discoveredModels! }));
+        }
+        if (d.health?.autoUpdatedModel && editingId === id) {
+          setEditDefaultModel(d.health.autoUpdatedModel);
+        }
         setStatusMsg({
           text: d.health?.ok
-            ? `Connection verified (${d.health.latencyMs}ms).`
-            : `Connection failed: ${d.health?.message}`,
+            ? d.health.autoUpdatedModel
+              ? `Auto-switched to working model "${d.health.autoUpdatedModel}" and verified connection (${d.health.latencyMs}ms).`
+              : `Connection & inference verified on ${d.health.modelTested || "model"} (${d.health.latencyMs}ms).`
+            : `Connection test failed: ${d.health?.message}`,
           tone: d.health?.ok ? "ok" : "error",
         });
         await load(true);
@@ -337,7 +514,10 @@ export default function SettingsPage() {
                             ? "Custom OpenAI"
                             : p.toUpperCase(),
                   );
-                  setDefaultModel(PROVIDER_DEFAULTS[p] || "gpt-4.1-mini");
+                  setDefaultModel("auto");
+                  setCustomModelMode(false);
+                  setFormDiscoveredModels([]);
+                  setFormDiscoveryMeta(null);
                   setBaseUrl("");
                 }}
                 className="mt-1 h-10 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-3 text-white"
@@ -353,13 +533,66 @@ export default function SettingsPage() {
             </label>
 
             <label className="text-xs">
-              <span className="text-[#8ea592]">Default Model ID</span>
-              <input
-                required
-                value={defaultModel}
-                onChange={(e) => setDefaultModel(e.target.value)}
-                className="mt-1 h-10 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-3 text-white"
-              />
+              <span className="text-[#8ea592]">
+                Model Selection{" "}
+                {formDiscoveryMeta?.source === "live_api" && formDiscoveredModels.length > 0
+                  ? `(${formDiscoveredModels.length} live)`
+                  : ""}
+              </span>
+              {!customModelMode ? (
+                <select
+                  value={defaultModel}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === "__custom__") {
+                      setCustomModelMode(true);
+                      setDefaultModel(PROVIDER_DEFAULTS[providerId] || "");
+                    } else {
+                      setDefaultModel(val);
+                    }
+                  }}
+                  className="mt-1 h-10 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-3 text-white"
+                >
+                  <option value="auto">Auto-Select Best Working Model (Recommended)</option>
+                  {formDiscoveredModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.id === formDiscoveryMeta?.recommendedModelId
+                        ? `★ ${m.displayName || m.id} (Best Live Match)`
+                        : m.displayName && m.displayName !== m.id
+                          ? `${m.displayName} (${m.id})`
+                          : m.id}
+                    </option>
+                  ))}
+                  {PROVIDER_DEFAULTS[providerId] &&
+                    !formDiscoveredModels.some((m) => m.id === PROVIDER_DEFAULTS[providerId]) && (
+                      <option value={PROVIDER_DEFAULTS[providerId]}>
+                        Default: {PROVIDER_DEFAULTS[providerId]}
+                      </option>
+                    )}
+                  <option value="__custom__">Enter Custom Model ID...</option>
+                </select>
+              ) : (
+                <div className="mt-1 flex gap-1.5">
+                  <input
+                    required
+                    value={defaultModel}
+                    onChange={(e) => setDefaultModel(e.target.value)}
+                    placeholder={PROVIDER_DEFAULTS[providerId] || "Enter model ID..."}
+                    className="h-10 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-3 text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomModelMode(false);
+                      setDefaultModel("auto");
+                    }}
+                    className="h-10 shrink-0 rounded-lg border border-[#2c3d2f] px-2.5 text-[11px] text-[#8ea592] hover:text-white"
+                    title="Switch back to Auto-Select"
+                  >
+                    Auto
+                  </button>
+                </div>
+              )}
             </label>
 
             <label className="text-xs">
@@ -406,9 +639,24 @@ export default function SettingsPage() {
             </label>
           </div>
 
-          <button type="submit" className="inline-flex items-center gap-2 rounded-lg bg-[#c6f879] px-4 py-2 text-xs font-extrabold text-[#0b140a]">
-            <Save size={14} /> Save Provider Encrypted
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="submit" className="inline-flex items-center gap-2 rounded-lg bg-[#c6f879] px-4 py-2 text-xs font-extrabold text-[#0b140a]">
+              <Save size={14} /> Save Provider Encrypted
+            </button>
+            <button
+              type="button"
+              disabled={discoveringFormModels}
+              onClick={() => discoverFormModels()}
+              className="inline-flex items-center gap-2 rounded-lg border border-[#324635] bg-[#0b120d] px-4 py-2 text-xs font-bold text-[#dbe9d9] hover:border-[#c6f879] hover:text-[#c6f879] disabled:opacity-50"
+            >
+              {discoveringFormModels ? (
+                <RefreshCw size={14} className="animate-spin" />
+              ) : (
+                <Sparkles size={14} />
+              )}
+              Check Available Models
+            </button>
+          </div>
         </form>
 
         <div className="rounded-xl border border-[#263629] bg-[#101812] p-6">
@@ -518,6 +766,85 @@ export default function SettingsPage() {
                             <span className="break-words">{p.lastHealthMessage}</span>
                           </div>
                         )}
+
+                        {p.usageSummary && (
+                          <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-[#9eb6a0]">
+                            <span className="font-mono-label rounded border border-[#223025] bg-[#101812] px-2 py-0.5">
+                              Calls: {p.usageSummary.requests} (24h: {p.usageSummary.last24hRequests})
+                            </span>
+                            <span className="font-mono-label rounded border border-[#223025] bg-[#101812] px-2 py-0.5 text-[#c6f879]">
+                              Success: {p.usageSummary.successRatePct}%
+                            </span>
+                            <span className="font-mono-label rounded border border-[#223025] bg-[#101812] px-2 py-0.5">
+                              Tokens: {(p.usageSummary.inputTokens + p.usageSummary.outputTokens).toLocaleString()}
+                            </span>
+                            {p.usageSummary.avgLatencyMs > 0 && (
+                              <span className="font-mono-label rounded border border-[#223025] bg-[#101812] px-2 py-0.5">
+                                Avg: {p.usageSummary.avgLatencyMs}ms
+                              </span>
+                            )}
+                            <span className="font-mono-label rounded border border-[#223025] bg-[#101812] px-2 py-0.5">
+                              Cost: ${p.usageSummary.estimatedCostUsd.toFixed(4)}
+                            </span>
+                            <span
+                              className={`font-mono-label rounded border px-2 py-0.5 ${
+                                p.usageSummary.circuitState === "open"
+                                  ? "border-amber-500/40 bg-amber-950/30 text-amber-300"
+                                  : "border-[#223025] bg-[#101812] text-[#8ea592]"
+                              }`}
+                            >
+                              Circuit: {p.usageSummary.circuitState}
+                            </span>
+                          </div>
+                        )}
+
+                        {testResultsById[p.id] && (
+                          <div className="mt-2 rounded-lg border border-[#2c3d2f] bg-[#101812] p-2.5 text-[11px]">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono-label font-bold text-[#c6f879]">
+                                DIAGNOSTICS
+                              </span>
+                              <span>
+                                Key: {testResultsById[p.id]!.keyValid ? "Valid ✓" : "Invalid ✗"}
+                              </span>
+                              <span>·</span>
+                              <span>
+                                Inference: {testResultsById[p.id]!.inferenceOk ? "Passed ✓" : "Failed ✗"}
+                              </span>
+                              {testResultsById[p.id]!.latencyMs !== undefined && (
+                                <>
+                                  <span>·</span>
+                                  <span>{testResultsById[p.id]!.latencyMs}ms</span>
+                                </>
+                              )}
+                              {testResultsById[p.id]!.availableModelsCount !== undefined && (
+                                <>
+                                  <span>·</span>
+                                  <span>{testResultsById[p.id]!.availableModelsCount} models accessible</span>
+                                </>
+                              )}
+                              {testResultsById[p.id]!.autoUpdatedModel && (
+                                <>
+                                  <span>·</span>
+                                  <span className="text-[#c6f879]">
+                                    Auto-switched to {testResultsById[p.id]!.autoUpdatedModel}
+                                  </span>
+                                </>
+                              )}
+                              {testResultsById[p.id]!.rateLimit?.remainingRequests && (
+                                <>
+                                  <span>·</span>
+                                  <span>
+                                    Quota left: {testResultsById[p.id]!.rateLimit?.remainingRequests} reqs
+                                    {testResultsById[p.id]!.rateLimit?.remainingTokens
+                                      ? ` / ${testResultsById[p.id]!.rateLimit?.remainingTokens} tok`
+                                      : ""}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -625,14 +952,62 @@ export default function SettingsPage() {
                               className="mt-1 h-9 w-full rounded-md border border-[#2c3d2f] bg-[#0a0f0b] px-2.5 text-white"
                             />
                           </label>
-                          <label className="text-xs">
-                            <span className="text-[#8ea592]">Default Model ID</span>
-                            <input
-                              value={editDefaultModel}
-                              onChange={(e) => setEditDefaultModel(e.target.value)}
-                              className="mt-1 h-9 w-full rounded-md border border-[#2c3d2f] bg-[#0a0f0b] px-2.5 text-white"
-                            />
-                          </label>
+                          <div className="text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[#8ea592]">Default Model ID</span>
+                              <button
+                                type="button"
+                                disabled={discoveringEditId === p.id}
+                                onClick={() => discoverSavedModels(p)}
+                                className="inline-flex items-center gap-1 text-[11px] font-bold text-[#c6f879] hover:underline disabled:opacity-50"
+                              >
+                                {discoveringEditId === p.id ? (
+                                  <RefreshCw size={11} className="animate-spin" />
+                                ) : (
+                                  <Sparkles size={11} />
+                                )}
+                                Check Live Models
+                              </button>
+                            </div>
+                            {discoveredModelsById[p.id]?.length ? (
+                              <div className="mt-1 space-y-1.5">
+                                <select
+                                  value={
+                                    discoveredModelsById[p.id]!.some((m) => m.id === editDefaultModel)
+                                      ? editDefaultModel
+                                      : "__custom__"
+                                  }
+                                  onChange={(e) => {
+                                    if (e.target.value !== "__custom__") {
+                                      setEditDefaultModel(e.target.value);
+                                    }
+                                  }}
+                                  className="h-9 w-full rounded-md border border-[#2c3d2f] bg-[#0a0f0b] px-2.5 text-white"
+                                >
+                                  {discoveredModelsById[p.id]!.map((m) => (
+                                    <option key={m.id} value={m.id}>
+                                      {m.displayName && m.displayName !== m.id
+                                        ? `${m.displayName} (${m.id})`
+                                        : m.id}
+                                    </option>
+                                  ))}
+                                  <option value="__custom__">Custom: {editDefaultModel}</option>
+                                </select>
+                                <input
+                                  value={editDefaultModel}
+                                  onChange={(e) => setEditDefaultModel(e.target.value)}
+                                  className="h-8 w-full rounded-md border border-[#223025] bg-[#0a0f0b] px-2.5 text-[11px] text-[#cde1cc]"
+                                  placeholder="Or type custom model ID..."
+                                />
+                              </div>
+                            ) : (
+                              <input
+                                value={editDefaultModel}
+                                onChange={(e) => setEditDefaultModel(e.target.value)}
+                                className="mt-1 h-9 w-full rounded-md border border-[#2c3d2f] bg-[#0a0f0b] px-2.5 text-white"
+                              />
+                            )}
+                          </div>
                           <label className="text-xs">
                             <span className="text-[#8ea592]">New API Key (leave blank to keep existing)</span>
                             <input

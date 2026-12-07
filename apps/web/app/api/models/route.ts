@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireApiAuth, withApiHandler } from "@matrix/api/handlers";
-import { KNOWN_MODELS } from "@matrix/model-gateway/capability-registry";
+import { findModelDescriptor, KNOWN_MODELS } from "@matrix/model-gateway/capability-registry";
 import { resolveConfiguredProvidersForUser } from "@matrix/model-gateway/gateway";
 
 export const GET = withApiHandler(async (req) => {
@@ -11,7 +11,12 @@ export const GET = withApiHandler(async (req) => {
   const catalog = Object.entries(KNOWN_MODELS)
     .flatMap(([providerId, models]) => {
       const entry = configuredMap.get(providerId as keyof typeof KNOWN_MODELS);
-      return models
+      const list = [...models];
+      if (entry?.defaultModel && !list.some((m) => m.id === entry.defaultModel)) {
+        const dynamicDesc = findModelDescriptor(entry.providerId, entry.defaultModel);
+        if (dynamicDesc) list.unshift(dynamicDesc);
+      }
+      return list
         .filter((m) => m.capabilities.includes("text"))
         .map((m) => ({
           ...m,
@@ -23,6 +28,9 @@ export const GET = withApiHandler(async (req) => {
     .sort((a, b) => {
       if (a.configured !== b.configured) return a.configured ? -1 : 1;
       if (a.priority !== b.priority) return a.priority - b.priority;
+      if (a.isDefaultForProvider !== b.isDefaultForProvider) {
+        return a.isDefaultForProvider ? -1 : 1;
+      }
       return 0;
     });
 

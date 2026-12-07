@@ -208,11 +208,12 @@ export async function runMatrixOrchestrator(
     userMessageId: activeUserMessageId,
   });
 
-  const recentMessages = await prisma.message.findMany({
+  const recentMessagesDesc = await prisma.message.findMany({
     where: { conversationId: conversation.id },
-    orderBy: { createdAt: "asc" },
+    orderBy: { createdAt: "desc" },
     take: 24,
   });
+  const recentMessages = recentMessagesDesc.reverse();
 
   const previousFollowups = await prisma.followupSuggestion.findMany({
     where: { conversationId: conversation.id },
@@ -414,9 +415,11 @@ export async function runMatrixOrchestrator(
           ? "email"
           : tool.name.startsWith("calendar")
             ? "calendar"
-            : tool.name.startsWith("web")
-              ? "web"
-              : "tool_output";
+            : tool.name.startsWith("drive")
+              ? "file"
+              : tool.name.startsWith("web")
+                ? "web"
+                : "tool_output";
 
         toolOutputs.push({ toolName: tool.name, sourceType, payload: out });
         emit({
@@ -424,6 +427,40 @@ export async function runMatrixOrchestrator(
           toolName: tool.name,
           status: "completed",
         });
+
+        // Auto-hydrate top matching Gmail threads so full message bodies are grounded when referencing emails
+        if (tool.name === "gmail_search" && Array.isArray(out?.threads)) {
+          const readThreadTool = getRegisteredTool("gmail_read_thread");
+          if (readThreadTool) {
+            const topThreads = (out.threads as Array<{ threadId?: string }>)
+              .map((t) => t.threadId)
+              .filter((id): id is string => Boolean(id))
+              .slice(0, 2);
+            for (const threadId of topThreads) {
+              try {
+                const detailRes = await authorizeAndExecuteTool(
+                  readThreadTool,
+                  { threadId },
+                  {
+                    auth: input.auth,
+                    requestId,
+                    conversationId: conversation.id,
+                    userLocation: input.userLocation,
+                  },
+                );
+                if (detailRes.status === "executed" && detailRes.output) {
+                  toolOutputs.push({
+                    toolName: "gmail_read_thread",
+                    sourceType: "email",
+                    payload: detailRes.output,
+                  });
+                }
+              } catch {
+                // Non-blocking enrichment; LLM can still call gmail_read_thread directly if permitted
+              }
+            }
+          }
+        }
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Tool execution failed";
@@ -557,7 +594,7 @@ export async function runMatrixOrchestrator(
     try {
       if (hasRealModelProvider && exposedTools.length > 0) {
         const loopMessages: ModelMessage[] = [...bounded.messages];
-        const MAX_TOOL_ROUNDS = 4;
+        const MAX_TOOL_ROUNDS = 6;
 
         for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
           const gwRes = await generateViaGateway(
@@ -612,10 +649,23 @@ export async function runMatrixOrchestrator(
             });
 
             try {
-              const parsedArgs =
-                typeof tc.arguments === "object" && tc.arguments !== null
-                  ? tc.arguments
-                  : {};
+              let parsedArgs: Record<string, unknown> = {};
+              if (typeof tc.arguments === "object" && tc.arguments !== null) {
+                parsedArgs = tc.arguments as Record<string, unknown>;
+              } else if (typeof tc.arguments === "string" && tc.arguments.trim()) {
+                try {
+                  const cleanJson = tc.arguments
+                    .trim()
+                    .replace(/^```(?:json)?\s*/i, "")
+                    .replace(/\s*```$/, "");
+                  const parsed = JSON.parse(cleanJson) as unknown;
+                  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                    parsedArgs = parsed as Record<string, unknown>;
+                  }
+                } catch {
+                  parsedArgs = {};
+                }
+              }
               const gwToolResult = await authorizeAndExecuteTool(tool, parsedArgs, {
                 auth: input.auth,
                 requestId,
@@ -747,22 +797,48 @@ export async function runMatrixOrchestrator(
           }
         }
       } else if (input.onEvent) {
-        for await (const chunk of streamViaGateway(
-          {
-            system: enrichedSystemPrompt,
-            messages: bounded.messages,
-            temperature: composite.definition.recommendedTemperature,
-            signal: input.signal,
-          },
-          { ...gatewayCtx, requiredCapabilities: [...gatewayCtx.requiredCapabilities] },
-        )) {
-          if (chunk.route) {
-            usedProviderId = chunk.route.providerId;
-            usedModelId = chunk.route.modelId;
+        try {
+          for await (const chunk of streamViaGateway(
+            {
+              system: enrichedSystemPrompt,
+              messages: bounded.messages,
+              temperature: composite.definition.recommendedTemperature,
+              signal: input.signal,
+            },
+            { ...gatewayCtx, requiredCapabilities: [...gatewayCtx.requiredCapabilities] },
+          )) {
+            if (chunk.route) {
+              usedProviderId = chunk.route.providerId;
+              usedModelId = chunk.route.modelId;
+            }
+            if (chunk.type === "delta" && chunk.text) {
+              rawResponseText += chunk.text;
+              emit({ type: "token", text: chunk.text });
+            }
           }
-          if (chunk.type === "delta" && chunk.text) {
-            rawResponseText += chunk.text;
-            emit({ type: "token", text: chunk.text });
+        } catch (streamErr) {
+          // If streaming failed before any token reached the user, rescue via non-streaming generateViaGateway
+          if (!rawResponseText.trim() && !input.signal?.aborted) {
+            const fallbackGen = await generateViaGateway(
+              {
+                system: enrichedSystemPrompt,
+                messages: bounded.messages,
+                temperature: composite.definition.recommendedTemperature,
+                signal: input.signal,
+              },
+              {
+                ...gatewayCtx,
+                requiredCapabilities: ["text"],
+              },
+            );
+            rawResponseText = fallbackGen.response.text ?? "";
+            usedProviderId = fallbackGen.route.providerId;
+            usedModelId = fallbackGen.route.modelId;
+            if (rawResponseText) {
+              emit({ type: "token", text: rawResponseText });
+            }
+          } else {
+            throw streamErr;
           }
         }
       } else {
@@ -1024,48 +1100,102 @@ export async function runMatrixOrchestrator(
   };
 }
 
+function resolveNaturalDateWindow(lower: string): { timeMin: string; timeMax: string } {
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+
+  if (/\byesterday\b/i.test(lower)) {
+    const start = new Date(startOfToday.getTime() - 86400 * 1000);
+    const end = new Date(endOfToday.getTime() - 86400 * 1000);
+    return { timeMin: start.toISOString(), timeMax: end.toISOString() };
+  }
+  if (/\b(tomorrow|kal)\b/i.test(lower)) {
+    const start = new Date(startOfToday.getTime() + 86400 * 1000);
+    const end = new Date(endOfToday.getTime() + 86400 * 1000);
+    return { timeMin: start.toISOString(), timeMax: end.toISOString() };
+  }
+  if (/\b(today|today'?s|aaj)\b/i.test(lower)) {
+    return { timeMin: startOfToday.toISOString(), timeMax: endOfToday.toISOString() };
+  }
+  if (/\bnext week\b/i.test(lower)) {
+    const start = new Date(startOfToday.getTime() + 7 * 86400 * 1000);
+    const end = new Date(startOfToday.getTime() + 14 * 86400 * 1000);
+    return { timeMin: start.toISOString(), timeMax: end.toISOString() };
+  }
+  if (/\b(this month|next 30 days|30 days)\b/i.test(lower)) {
+    const end = new Date(startOfToday.getTime() + 30 * 86400 * 1000);
+    return { timeMin: startOfToday.toISOString(), timeMax: end.toISOString() };
+  }
+  const weekEnd = new Date(startOfToday.getTime() + 7 * 86400 * 1000);
+  return { timeMin: startOfToday.toISOString(), timeMax: weekEnd.toISOString() };
+}
+
 function deriveDefaultToolArguments(
   toolName: string,
   userMessage: string,
   userLocation?: { city?: string; lat?: number; lon?: number; permitted: boolean },
 ): Record<string, unknown> | null {
   const lower = userMessage.toLowerCase();
+  const cleanMessage = userMessage.replace(/@(?:email|gmail|mail|calendar|meetings?|schedule|events?|drive|gdrive|docs?|sheets?)\b/gi, " ").trim();
   switch (toolName) {
     case "web_search":
-      return { query: userMessage.slice(0, 180), maxResults: 5 };
+      return { query: cleanMessage.slice(0, 180) || userMessage.slice(0, 180), maxResults: 5 };
     case "files_search":
-      return { query: userMessage.slice(0, 180), limit: 4 };
+      return { query: cleanMessage.slice(0, 180) || userMessage.slice(0, 180), limit: 4 };
     case "gmail_search": {
-      const parts = ["in:inbox"];
+      const parts: string[] = [];
+      if (/\b(sent|i sent)\b/i.test(lower)) {
+        parts.push("in:sent");
+      } else {
+        parts.push("in:inbox");
+      }
       if (/\bunread\b/i.test(lower)) parts.push("is:unread");
-      if (/\btoday\b|\btoday'?s\b/i.test(lower)) parts.push("newer_than:2d");
+      if (/\btoday\b|\btoday'?s\b|\baaj\b/i.test(lower)) parts.push("newer_than:2d");
       else if (/\bthis week\b|\bweek\b/i.test(lower)) parts.push("newer_than:7d");
+
+      const emailMatch = cleanMessage.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+      if (emailMatch?.[0]) {
+        parts.push(`(${emailMatch[0]})`);
+      } else {
+        const quoted = cleanMessage.match(/["']([^"']{2,60})["']/);
+        const fromPerson = cleanMessage.match(/\bfrom\s+([A-Z][a-zA-Z0-9_-]{1,40}(?:\s+[A-Z][a-zA-Z0-9_-]{1,40})?)/);
+        const aboutTopic = cleanMessage.match(/\b(?:about|regarding|matching|on|re:)\s+([A-Za-z0-9 _-]{2,45})/i);
+        const candidateTerm = quoted?.[1] || fromPerson?.[1] || aboutTopic?.[1];
+        if (candidateTerm && !/^(my|the|all|recent|latest|unread|today|yesterday|inbox)$/i.test(candidateTerm.trim())) {
+          parts.push(candidateTerm.trim());
+        }
+      }
       return { query: parts.join(" "), maxResults: 10 };
     }
     case "crm_interactions_list":
       return { limit: 20 };
     case "drive_search": {
-      const match = userMessage.match(/\b(?:named|about|for|matching)\s+["']?([A-Za-z0-9 _-]{2,60})["']?/i);
-      return { query: match?.[1]?.trim() ?? "", maxResults: 10 };
+      const quoted = cleanMessage.match(/["']([^"']{2,60})["']/);
+      const match = cleanMessage.match(/\b(?:named|called|about|for|matching|find|search|read|open|summarize)\s+["']?([A-Za-z0-9 _-]{2,60})["']?/i);
+      let rawTerm = (quoted?.[1] || match?.[1] || "").trim();
+      if (/^(my|the|all|recent|files?|docs?|documents?|drive|google drive|spreadsheets?|sheets?)$/i.test(rawTerm)) {
+        rawTerm = "";
+      }
+      return { query: rawTerm, maxResults: 10 };
     }
     case "calendar_calendars_list":
       return {};
     case "calendar_list": {
-      const now = new Date();
-      const week = new Date(now.getTime() + 7 * 86400 * 1000);
-      const qMatch = userMessage.match(/\b(?:about|search|find|matching|for)\s+["']?([A-Za-z0-9 _-]{2,60})["']?/i);
+      const { timeMin, timeMax } = resolveNaturalDateWindow(lower);
+      const qMatch = cleanMessage.match(/\b(?:about|search|find|matching|called|named|with)\s+["']?([A-Za-z0-9 _-]{2,60})["']?/i);
+      const qClean = qMatch?.[1]?.trim();
       return {
-        timeMin: now.toISOString(),
-        timeMax: week.toISOString(),
-        ...(qMatch?.[1] && !/^(my|the|next|this|today|tomorrow)$/i.test(qMatch[1].trim())
-          ? { q: qMatch[1].trim() }
+        timeMin,
+        timeMax,
+        ...(qClean && !/^(my|the|next|this|today|tomorrow|yesterday|me|all|events?|meetings?|calendar|schedule)$/i.test(qClean)
+          ? { q: qClean }
           : {}),
       };
     }
     case "calendar_availability": {
-      const now = new Date();
-      const twoDays = new Date(now.getTime() + 2 * 86400 * 1000);
-      return { timeMin: now.toISOString(), timeMax: twoDays.toISOString(), durationMinutes: 30 };
+      const { timeMin, timeMax } = resolveNaturalDateWindow(lower);
+      return { timeMin, timeMax, durationMinutes: 30 };
     }
     case "workflow_status":
       return {};
@@ -1149,7 +1279,12 @@ async function loadRuntimeCapabilityContext(
     deniedTools.size > 0
       ? `- Denied Tools by User Policy: ${Array.from(deniedTools).join(", ")}`
       : `- Denied Tools by User Policy: none`,
-    "- External write/destructive tools (gmail_send, calendar_create, calendar_update, calendar_cancel, drive_delete_file) ALWAYS create an approval preview for explicit human confirmation and NEVER execute directly.",
+    "- External write/destructive tools (gmail_send, calendar_create, calendar_update, calendar_cancel, drive_delete_file, sheets_append_row) ALWAYS create an approval preview for explicit human confirmation and NEVER execute directly.",
+    "",
+    "## Conversational Workspace References & Commands Protocol",
+    "- Users may reference @email/@gmail, @calendar/@meetings, @drive, or give normal everyday language requests combining reading and actions across Email, Calendar/Meetings, Google Drive, and Sheets.",
+    "- Retrieval: Proactively invoke `gmail_search` + `gmail_read_thread` (to read actual email content), `calendar_list` + `calendar_availability` (to inspect meetings/times/eventIds), `drive_search` + `drive_read_file` (to read Drive docs/sheets), or `sheets_read_range` before answering so responses cite real retrieved data.",
+    "- Actions: When the user asks to send/reply by email, schedule/reschedule/cancel a meeting, create/update a Drive file, or append a Sheet row via normal language, inspect any prerequisite records first (e.g., find `threadId` or `eventId` or `fileId`), resolve relative times against Current UTC Timestamp, and invoke the appropriate tool (`gmail_draft`, `gmail_send`, `calendar_create`, `calendar_update`, `calendar_cancel`, `drive_create_file`, `drive_update_file`, `sheets_append_row`). Ask one concise clarification ONLY if a required target (like recipient email) cannot be resolved.",
   ];
 
   return {

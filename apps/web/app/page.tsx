@@ -28,7 +28,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { MatrixLogo, SectionLabel } from "@/components/Brand";
+import { MatrixLogo, MatrixOrb, SectionLabel } from "@/components/Brand";
 
 type ModalKind = "access" | "privacy" | null;
 type SubmissionState = "idle" | "loading" | "success" | "error";
@@ -293,32 +293,32 @@ export default function LandingPage() {
         data-scrolled={scrolled || mobileOpen ? "true" : "false"}
         className={`matrix-landing-header fixed inset-x-0 top-0 z-50 h-20 border-b transition-all duration-300 ${
           scrolled || mobileOpen
-            ? "border-[#e1f4dd]/10 bg-[#070c08]/85 backdrop-blur-xl"
-            : "border-transparent"
+            ? "border-[#e1f4dd]/12 bg-[#070c08]/72 backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.28)]"
+            : "border-transparent bg-transparent"
         }`}
       >
-        <div className="container-mx flex h-full items-center justify-between">
+        <div className="container-mx flex h-full items-center justify-between gap-4">
           <MatrixLogo href="/" onClick={() => setMobileOpen(false)} />
 
-          <nav className="hidden items-center gap-8 md:flex" aria-label="Main navigation">
+          <nav className="hidden items-center gap-7 md:flex" aria-label="Main navigation">
             {navigation.map((item) => (
               <a
                 key={item.label}
                 href={item.href}
-                className="text-[13px] font-semibold text-[#d2dbd1] transition-colors hover:text-[#c6f879]"
+                className="text-[13px] font-semibold tracking-tight text-[#d2dbd1] transition-colors duration-200 hover:text-[#c6f879]"
               >
                 {item.label}
               </a>
             ))}
           </nav>
 
-          <div className="flex items-center gap-2.5 sm:gap-3">
+          <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={toggleTheme}
               aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
               title={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
-              className="matrix-landing-theme-btn inline-flex h-9 items-center gap-1.5 rounded-md border border-[#e1f4dd]/25 bg-[#080f09]/60 px-3 text-xs font-bold text-[#e7f4df] transition hover:border-[#c6f879]"
+              className="matrix-landing-theme-btn inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#e1f4dd]/20 bg-[#0d150f]/55 px-3.5 text-xs font-bold leading-none whitespace-nowrap text-[#e7f4df] backdrop-blur-md transition-all duration-200 hover:-translate-y-[1px] hover:border-[#c6f879] active:scale-[0.98]"
             >
               {theme === "dark" ? <Sun size={14} className="text-[#c6f879]" /> : <Moon size={14} />}
               <span className="hidden sm:inline">{theme === "dark" ? "Light" : "Dark"}</span>
@@ -326,22 +326,22 @@ export default function LandingPage() {
             <Link
               href="/workspace"
               prefetch={true}
-              className="matrix-landing-primary-pill hidden items-center gap-2 rounded-md border border-[#c6f879]/45 bg-[#c6f879]/10 px-4 py-2 text-xs font-bold text-[#c6f879] transition hover:bg-[#c6f879] hover:text-[#0b140a] active:scale-[0.98] sm:inline-flex"
+              className="matrix-landing-primary-pill hidden h-9 items-center justify-center gap-1.5 rounded-lg border border-[#c6f879]/50 bg-[#c6f879]/14 px-3.5 text-xs font-bold leading-none whitespace-nowrap text-[#c6f879] backdrop-blur-md transition-all duration-200 hover:-translate-y-[1px] hover:bg-[#c6f879] hover:text-[#0b140a] active:scale-[0.98] sm:inline-flex"
             >
-              Open Workspace <ArrowUpRight size={15} />
+              Open Workspace <ArrowUpRight size={14} />
             </Link>
             <button
               onClick={() => openAccess()}
-              className="matrix-landing-secondary-btn hidden items-center gap-2 rounded-md border border-[#e1f4dd]/20 bg-[#080f09]/40 px-4 py-2 text-xs font-bold text-[#e7f4df] transition hover:border-[#c6f879] sm:inline-flex"
+              className="matrix-landing-secondary-btn hidden h-9 items-center justify-center gap-1.5 rounded-lg border border-[#e1f4dd]/20 bg-[#0d150f]/55 px-3.5 text-xs font-bold leading-none whitespace-nowrap text-[#e7f4df] backdrop-blur-md transition-all duration-200 hover:-translate-y-[1px] hover:border-[#c6f879] active:scale-[0.98] sm:inline-flex"
             >
               Early access
             </button>
             <button
-              className="matrix-landing-mobile-trigger inline-flex h-10 w-10 items-center justify-center rounded-md border border-[#e1f4dd]/25 text-[#edf5e8] md:hidden"
+              className="matrix-landing-mobile-trigger inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#e1f4dd]/20 bg-[#0d150f]/55 text-[#edf5e8] backdrop-blur-md transition-all duration-200 md:hidden"
               onClick={() => setMobileOpen((v) => !v)}
               aria-label="Toggle menu"
             >
-              {mobileOpen ? <X size={20} /> : <Menu size={20} />}
+              {mobileOpen ? <X size={18} /> : <Menu size={18} />}
             </button>
           </div>
         </div>
@@ -632,10 +632,8 @@ export default function LandingPage() {
                           {currentScenario.prompt}
                         </div>
 
-                        <div className="mt-6 flex gap-3">
-                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#bdec83] text-[#172716]">
-                            <Sparkles size={15} />
-                          </div>
+                        <div className="mt-6 flex items-start gap-3">
+                          <MatrixOrb size={34} active />
                           <div className="flex-1">
                             <div className="font-mono-label text-[9px] tracking-widest text-[#c5f197]">
                               MATRIX <span className="ml-2 text-[#718977]">VERIFIED FLOW</span>
@@ -795,7 +793,7 @@ export default function LandingPage() {
             </div>
 
             <div className="mt-14 grid gap-5 md:grid-cols-2">
-              <div className="flex flex-col rounded-2xl border border-[#d4ddd3] bg-[#f9fbf7] p-10">
+              <div className="flex flex-col rounded-2xl border border-[#c6d6c4] bg-[#f9fbf7]/80 p-10 backdrop-blur-xl transition-all duration-300 hover:-translate-y-1 hover:shadow-xl">
                 <div className="flex items-start justify-between">
                   <div>
                     <h3 className="text-2xl font-extrabold">MATRIX Core</h3>
@@ -824,7 +822,7 @@ export default function LandingPage() {
                 </Link>
               </div>
 
-              <div className="flex flex-col rounded-2xl border border-[#1f3824] bg-[#101a13] p-10 text-[#eff6ec] shadow-2xl">
+              <div className="flex flex-col rounded-2xl border border-[#28442d] bg-[#101a13]/92 p-10 text-[#eff6ec] shadow-2xl backdrop-blur-xl transition-all duration-300 hover:-translate-y-1">
                 <div className="flex items-start justify-between">
                   <div>
                     <div className="flex items-center gap-3">

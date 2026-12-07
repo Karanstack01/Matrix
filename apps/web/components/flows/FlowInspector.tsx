@@ -5,13 +5,25 @@ import {
   AlertTriangle,
   CheckCircle2,
   Copy,
+  Download,
   ExternalLink,
+  GitBranch,
+  Link2,
   Plus,
   Table2,
   Trash2,
+  Unlink,
   X,
 } from "lucide-react";
-import type { FlowFormField, FlowNode, FlowStepTrace } from "@matrix/flows/types";
+import {
+  FLOW_CONDITION_OPERATORS,
+  type FlowConditionRule,
+  type FlowEdge,
+  type FlowFormField,
+  type FlowNode,
+  type FlowNodeType,
+  type FlowStepTrace,
+} from "@matrix/flows/types";
 
 interface AgentOption {
   id: string;
@@ -30,25 +42,61 @@ interface FlowInspectorProps {
   formSlug: string | null;
   agents: AgentOption[];
   models: ModelOption[];
+  allNodes: FlowNode[];
+  edges: FlowEdge[];
   upstreamNodes: FlowNode[];
   trace?: FlowStepTrace;
   onUpdateNode: (nextNode: FlowNode) => void;
+  onEdgesChange: (edges: FlowEdge[]) => void;
+  onCreateConnectedStep?: (
+    sourceNodeId: string,
+    sourceHandle: string,
+    targetType: FlowNodeType,
+  ) => void;
+  onCreateConditionBranches?: (
+    conditionNodeId: string,
+    opts: {
+      trueType?: FlowNodeType;
+      falseType?: FlowNodeType;
+      continueType?: FlowNodeType;
+      mergeBoth?: boolean;
+    },
+  ) => void;
   onClose: () => void;
 }
+
+const BRANCH_STEP_OPTIONS: Array<{ type: FlowNodeType; label: string }> = [
+  { type: "action_document", label: "Document (PDF/DOCX)" },
+  { type: "action_email", label: "Message / Email" },
+  { type: "action_google_sheet", label: "Google Sheet" },
+  { type: "ai_agent", label: "MATRIX AI" },
+  { type: "action_http", label: "HTTP Request" },
+  { type: "logic_delay", label: "Delay / Timer" },
+];
 
 export function FlowInspector({
   node,
   formSlug,
   agents,
   models,
+  allNodes,
+  edges,
   upstreamNodes,
   trace,
   onUpdateNode,
+  onEdgesChange,
+  onCreateConnectedStep,
+  onCreateConditionBranches,
   onClose,
 }: FlowInspectorProps) {
   const [creatingSheet, setCreatingSheet] = useState(false);
   const [sheetCreateMsg, setSheetCreateMsg] = useState<string | null>(null);
   const [copiedFormUrl, setCopiedFormUrl] = useState(false);
+  const [trueBranchType, setTrueBranchType] = useState<FlowNodeType>("action_document");
+  const [falseBranchType, setFalseBranchType] = useState<FlowNodeType>("action_email");
+  const [mergeContinueType, setMergeContinueType] = useState<FlowNodeType>("action_email");
+  const [connectTargetId, setConnectTargetId] = useState<string>("");
+  const [newNextStepType, setNewNextStepType] = useState<FlowNodeType>("action_email");
 
   const updateConfig = (patch: Partial<FlowNode["config"]>) => {
     onUpdateNode({
@@ -82,11 +130,56 @@ export function FlowInspector({
   }
   const uniqueVars = Array.from(new Set(availableVariables));
 
-  const appendVarToField = (fieldName: "promptTemplate" | "bodyTemplate" | "subjectTemplate" | "toTemplate" | "objectiveTemplate", token: string) => {
+  const appendVarToField = (
+    fieldName:
+      | "promptTemplate"
+      | "bodyTemplate"
+      | "subjectTemplate"
+      | "toTemplate"
+      | "objectiveTemplate"
+      | "contentTemplate"
+      | "titleTemplate",
+    token: string,
+  ) => {
     const current = String(node.config[fieldName] ?? "");
     const spacer = current && !current.endsWith(" ") && !current.endsWith("\n") ? " " : "";
     updateConfig({ [fieldName]: `${current}${spacer}${token}` });
   };
+
+  const outgoingFromNode = edges.filter((e) => e.source === node.id);
+  const incomingToNode = edges.filter((e) => e.target === node.id);
+  const connectableTargets = allNodes.filter(
+    (n) =>
+      n.id !== node.id &&
+      n.type !== "note" &&
+      !outgoingFromNode.some((e) => e.target === n.id),
+  );
+  const conditionRules: FlowConditionRule[] =
+    node.config.conditions && node.config.conditions.length > 0
+      ? node.config.conditions
+      : [
+          {
+            id: "cond_1",
+            fieldPath: node.config.fieldPath ?? "trigger.email",
+            operator: node.config.operator ?? "not_empty",
+            compareValue: node.config.compareValue ?? "",
+          },
+        ];
+
+  const syncConditionRules = (nextRules: FlowConditionRule[]) => {
+    const first = nextRules[0];
+    updateConfig({
+      conditions: nextRules,
+      fieldPath: first?.fieldPath ?? "",
+      operator: first?.operator ?? "not_empty",
+      compareValue: first?.compareValue ?? "",
+    });
+  };
+
+  const upstreamConditionPaths: string[] = [];
+  for (const v of uniqueVars) {
+    upstreamConditionPaths.push(v.replace(/^\{\{|\}\}$/g, ""));
+  }
 
   const handleCreateGoogleSheet = async () => {
     setCreatingSheet(true);
@@ -669,44 +762,340 @@ export function FlowInspector({
         {/* CONDITION / DEPENDS ON CONFIG */}
         {node.type === "logic_condition" && (
           <div className="space-y-3 border-t border-[#223025] pt-3">
-            <label className="block">
-              <span className="font-semibold text-[#9eb6a0]">Variable Path</span>
-              <input
-                value={node.config.fieldPath ?? "trigger.email"}
-                onChange={(e) => updateConfig({ fieldPath: e.target.value })}
-                placeholder="e.g. ai.severity or trigger.email"
-                className="font-mono-label mt-1 h-9 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2.5 text-[11px] text-[#c6f879]"
-              />
-            </label>
-            <label className="block">
-              <span className="font-semibold text-[#9eb6a0]">Operator</span>
-              <select
-                value={node.config.operator ?? "not_empty"}
-                onChange={(e) =>
-                  updateConfig({
-                    operator: e.target.value as FlowNode["config"]["operator"],
-                  })
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="font-bold text-white">Condition Rules</div>
+                <div className="text-[10px] text-[#8ea592]">
+                  Add one or more rules, then create/wire nodes for True &amp; False paths
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  syncConditionRules([
+                    ...conditionRules,
+                    {
+                      id: `cond_${Date.now().toString(36).slice(-4)}`,
+                      fieldPath: upstreamConditionPaths[0] || "trigger.email",
+                      operator: "equals",
+                      compareValue: "",
+                    },
+                  ])
                 }
-                className="mt-1 h-9 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2 text-white"
+                className="inline-flex items-center gap-1 rounded border border-[#3d5642] bg-[#1c291e] px-2 py-1 text-[10px] font-bold text-[#c6f879] hover:border-[#c6f879]"
               >
-                <option value="not_empty">Is Not Empty</option>
-                <option value="equals">Equals</option>
-                <option value="not_equals">Does Not Equal</option>
-                <option value="contains">Contains</option>
-                <option value="greater_than">Greater Than (&gt;)</option>
-                <option value="less_than">Less Than (&lt;)</option>
-              </select>
-            </label>
-            {node.config.operator && node.config.operator !== "not_empty" && (
-              <label className="block">
-                <span className="font-semibold text-[#9eb6a0]">Compare Value</span>
-                <input
-                  value={node.config.compareValue ?? ""}
-                  onChange={(e) => updateConfig({ compareValue: e.target.value })}
-                  className="mt-1 h-9 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2.5 text-white"
-                />
-              </label>
+                <Plus size={11} /> Add Condition
+              </button>
+            </div>
+
+            {conditionRules.length > 1 && (
+              <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-[#263629] bg-[#101812] p-1.5">
+                <button
+                  type="button"
+                  onClick={() => updateConfig({ logicCombinator: "all" })}
+                  className={`rounded py-1 text-[10px] font-bold ${
+                    (node.config.logicCombinator ?? "all") === "all"
+                      ? "bg-[#c6f879] text-[#0b140a]"
+                      : "text-[#9eb6a0]"
+                  }`}
+                >
+                  Match ALL (AND)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateConfig({ logicCombinator: "any" })}
+                  className={`rounded py-1 text-[10px] font-bold ${
+                    node.config.logicCombinator === "any"
+                      ? "bg-[#c6f879] text-[#0b140a]"
+                      : "text-[#9eb6a0]"
+                  }`}
+                >
+                  Match ANY (OR)
+                </button>
+              </div>
             )}
+
+            <div className="space-y-2">
+              {conditionRules.map((rule, idx) => (
+                <div
+                  key={rule.id || idx}
+                  className="space-y-2 rounded-lg border border-[#263629] bg-[#101812] p-2.5"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono-label text-[10px] font-bold text-sky-300">
+                      Condition #{idx + 1}
+                    </span>
+                    {conditionRules.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          syncConditionRules(conditionRules.filter((_, i) => i !== idx))
+                        }
+                        className="text-[#8ea592] hover:text-rose-400"
+                        title="Remove condition"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </div>
+
+                  {upstreamConditionPaths.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {upstreamConditionPaths.slice(0, 8).map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => {
+                            const next = [...conditionRules];
+                            next[idx] = { ...rule, fieldPath: p };
+                            syncConditionRules(next);
+                          }}
+                          className={`font-mono-label rounded border px-1.5 py-0.5 text-[9px] ${
+                            rule.fieldPath === p
+                              ? "border-[#c6f879] bg-[#213123] text-[#c6f879]"
+                              : "border-[#2c3d2f] bg-[#0a0f0b] text-[#9eb6a0] hover:border-[#c6f879]"
+                          }`}
+                        >
+                          {p}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <input
+                    value={rule.fieldPath}
+                    onChange={(e) => {
+                      const next = [...conditionRules];
+                      next[idx] = { ...rule, fieldPath: e.target.value };
+                      syncConditionRules(next);
+                    }}
+                    placeholder="e.g. ai.severity or trigger.inquiry"
+                    className="font-mono-label h-8 w-full rounded border border-[#2c3d2f] bg-[#0a0f0b] px-2 text-[11px] text-[#c6f879]"
+                  />
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <select
+                      value={rule.operator ?? "not_empty"}
+                      onChange={(e) => {
+                        const next = [...conditionRules];
+                        next[idx] = {
+                          ...rule,
+                          operator: e.target.value as (typeof FLOW_CONDITION_OPERATORS)[number],
+                        };
+                        syncConditionRules(next);
+                      }}
+                      className="h-8 rounded border border-[#2c3d2f] bg-[#0a0f0b] px-1.5 text-[11px] text-white"
+                    >
+                      <option value="not_empty">Is Not Empty</option>
+                      <option value="is_empty">Is Empty</option>
+                      <option value="equals">Equals</option>
+                      <option value="not_equals">Does Not Equal</option>
+                      <option value="contains">Contains</option>
+                      <option value="not_contains">Does Not Contain</option>
+                      <option value="starts_with">Starts With</option>
+                      <option value="greater_than">Greater Than (&gt;)</option>
+                      <option value="less_than">Less Than (&lt;)</option>
+                      <option value="regex">Matches Regex</option>
+                    </select>
+
+                    {rule.operator !== "not_empty" && rule.operator !== "is_empty" ? (
+                      <input
+                        value={rule.compareValue ?? ""}
+                        onChange={(e) => {
+                          const next = [...conditionRules];
+                          next[idx] = { ...rule, compareValue: e.target.value };
+                          syncConditionRules(next);
+                        }}
+                        placeholder="Compare value..."
+                        className="h-8 rounded border border-[#2c3d2f] bg-[#0a0f0b] px-2 text-[11px] text-white"
+                      />
+                    ) : (
+                      <div className="flex items-center px-2 text-[10px] text-[#7c9280]">
+                        No value needed
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Auto-create nodes for both condition branches & continue flow */}
+            <div className="space-y-2.5 rounded-xl border border-[#324635] bg-[#0c130e] p-3">
+              <div className="flex items-center gap-1.5 font-bold text-[#c6f879]">
+                <GitBranch size={13} /> Condition Branch Nodes
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="font-bold text-emerald-300">IF / True Branch</span>
+                  <input
+                    value={node.config.trueLabel ?? "True"}
+                    onChange={(e) => updateConfig({ trueLabel: e.target.value })}
+                    className="h-6 w-24 rounded border border-[#2c3d2f] bg-[#0a0f0b] px-1.5 text-center text-[10px] text-white"
+                    placeholder="True label"
+                  />
+                </div>
+                {outgoingFromNode
+                  .filter((e) => e.sourceHandle === "true")
+                  .map((edge) => {
+                    const tNode = allNodes.find((n) => n.id === edge.target);
+                    return (
+                      <div
+                        key={edge.id}
+                        className="flex items-center justify-between rounded border border-emerald-500/30 bg-[#101812] px-2 py-1 text-[11px]"
+                      >
+                        <span className="truncate text-emerald-200">
+                          → {tNode?.label || edge.target}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onEdgesChange(edges.filter((item) => item.id !== edge.id))
+                          }
+                          className="text-[#8ea592] hover:text-rose-400"
+                          title="Disconnect branch"
+                        >
+                          <Unlink size={11} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                <div className="flex gap-1.5">
+                  <select
+                    value={trueBranchType}
+                    onChange={(e) => setTrueBranchType(e.target.value as FlowNodeType)}
+                    className="h-8 flex-1 rounded border border-[#2c3d2f] bg-[#0a0f0b] px-2 text-[11px] text-white"
+                  >
+                    {BRANCH_STEP_OPTIONS.map((opt) => (
+                      <option key={opt.type} value={opt.type}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => onCreateConnectedStep?.(node.id, "true", trueBranchType)}
+                    className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2.5 text-[10px] font-bold text-emerald-200 hover:border-emerald-300"
+                  >
+                    + True Node
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5 border-t border-[#223025] pt-2">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="font-bold text-amber-300">ELSE / False Branch</span>
+                  <input
+                    value={node.config.falseLabel ?? "False"}
+                    onChange={(e) => updateConfig({ falseLabel: e.target.value })}
+                    className="h-6 w-24 rounded border border-[#2c3d2f] bg-[#0a0f0b] px-1.5 text-center text-[10px] text-white"
+                    placeholder="False label"
+                  />
+                </div>
+                {outgoingFromNode
+                  .filter((e) => e.sourceHandle === "false")
+                  .map((edge) => {
+                    const tNode = allNodes.find((n) => n.id === edge.target);
+                    return (
+                      <div
+                        key={edge.id}
+                        className="flex items-center justify-between rounded border border-amber-500/30 bg-[#101812] px-2 py-1 text-[11px]"
+                      >
+                        <span className="truncate text-amber-200">
+                          → {tNode?.label || edge.target}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onEdgesChange(edges.filter((item) => item.id !== edge.id))
+                          }
+                          className="text-[#8ea592] hover:text-rose-400"
+                          title="Disconnect branch"
+                        >
+                          <Unlink size={11} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                <div className="flex gap-1.5">
+                  <select
+                    value={falseBranchType}
+                    onChange={(e) => setFalseBranchType(e.target.value as FlowNodeType)}
+                    className="h-8 flex-1 rounded border border-[#2c3d2f] bg-[#0a0f0b] px-2 text-[11px] text-white"
+                  >
+                    {BRANCH_STEP_OPTIONS.map((opt) => (
+                      <option key={opt.type} value={opt.type}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => onCreateConnectedStep?.(node.id, "false", falseBranchType)}
+                    className="rounded border border-amber-500/40 bg-amber-500/15 px-2.5 text-[10px] font-bold text-amber-200 hover:border-amber-300"
+                  >
+                    + False Node
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5 border-t border-[#223025] pt-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onCreateConditionBranches?.(node.id, {
+                      trueType: trueBranchType,
+                      falseType: falseBranchType,
+                    })
+                  }
+                  className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-[#c6f879] px-3 text-[11px] font-extrabold text-[#0b140a] hover:brightness-105"
+                >
+                  <Plus size={12} /> Create Both Condition Nodes (True &amp; False)
+                </button>
+
+                <div className="flex gap-1.5 pt-1">
+                  <select
+                    value={mergeContinueType}
+                    onChange={(e) => setMergeContinueType(e.target.value as FlowNodeType)}
+                    className="h-8 flex-1 rounded border border-[#2c3d2f] bg-[#0a0f0b] px-2 text-[11px] text-white"
+                  >
+                    {BRANCH_STEP_OPTIONS.map((opt) => (
+                      <option key={opt.type} value={opt.type}>
+                        Continue with: {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onCreateConditionBranches?.(node.id, {
+                        trueType: trueBranchType,
+                        falseType: falseBranchType,
+                        continueType: mergeContinueType,
+                        mergeBoth: true,
+                      })
+                    }
+                    className="rounded border border-[#3d5642] bg-[#1c291e] px-2.5 text-[10px] font-bold text-[#c6f879] hover:border-[#c6f879]"
+                  >
+                    + Continue Flow
+                  </button>
+                </div>
+
+                <label className="flex items-start gap-2 pt-1 text-[11px] text-[#cad8ca]">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(node.config.continueBothBranches)}
+                    onChange={(e) =>
+                      updateConfig({ continueBothBranches: e.target.checked })
+                    }
+                    className="mt-0.5 accent-[#c6f879]"
+                  />
+                  <span>
+                    Run &amp; continue BOTH branches in parallel (even when only one condition branch normally matches).
+                  </span>
+                </label>
+              </div>
+            </div>
           </div>
         )}
 
@@ -767,24 +1156,136 @@ export function FlowInspector({
 
         {/* DOCUMENT CONFIG */}
         {node.type === "action_document" && (
-          <div className="space-y-2.5 border-t border-[#223025] pt-3">
+          <div className="space-y-3 border-t border-[#223025] pt-3">
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className="font-semibold text-[#9eb6a0]">Document Type</span>
+                <select
+                  value={node.config.docType ?? "process_workflow"}
+                  onChange={(e) => updateConfig({ docType: e.target.value })}
+                  className="mt-1 h-9 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2 text-white"
+                >
+                  <option value="process_workflow">Workflow Deliverable</option>
+                  <option value="sop">SOP (16-Section)</option>
+                  <option value="management_report">Management Report</option>
+                  <option value="project_proposal">Project Proposal</option>
+                  <option value="business_plan">Business Plan</option>
+                  <option value="meeting_minutes">Meeting Minutes</option>
+                  <option value="policy">Policy Document</option>
+                  <option value="business_case">Business Case</option>
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="font-semibold text-[#9eb6a0]">Actual File Format</span>
+                <select
+                  value={node.config.docOutputFormat ?? "pdf"}
+                  onChange={(e) =>
+                    updateConfig({
+                      docOutputFormat: e.target.value as "pdf" | "docx" | "md" | "html",
+                    })
+                  }
+                  className="mt-1 h-9 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2 text-white"
+                >
+                  <option value="pdf">PDF Document (.pdf)</option>
+                  <option value="docx">Word Document (.docx)</option>
+                  <option value="md">Markdown File (.md)</option>
+                  <option value="html">HTML Document (.html)</option>
+                </select>
+              </label>
+            </div>
+
+            <label className="block">
+              <span className="font-semibold text-[#9eb6a0]">Generation Mode</span>
+              <select
+                value={node.config.docGenerationMode ?? "ai_generate"}
+                onChange={(e) =>
+                  updateConfig({
+                    docGenerationMode: e.target.value as
+                      | "structured_template"
+                      | "ai_generate"
+                      | "custom_markdown",
+                  })
+                }
+                className="mt-1 h-9 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2 text-white"
+              >
+                <option value="ai_generate">AI-Authored Real Document (Uses Flow Data)</option>
+                <option value="structured_template">Structured Template + Flow Data</option>
+                <option value="custom_markdown">Custom Body Template Only</option>
+              </select>
+            </label>
+
             <label className="block">
               <span className="font-semibold text-[#9eb6a0]">Title Template</span>
               <input
                 value={node.config.titleTemplate ?? ""}
                 onChange={(e) => updateConfig({ titleTemplate: e.target.value })}
+                placeholder="e.g. Onboarding Pack — {{trigger.name}}"
                 className="mt-1 h-9 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2.5 text-white"
               />
             </label>
+
             <label className="block">
-              <span className="font-semibold text-[#9eb6a0]">Objective / Content Template</span>
+              <span className="font-semibold text-[#9eb6a0]">Objective / Instructions</span>
               <textarea
-                rows={3}
+                rows={2}
                 value={node.config.objectiveTemplate ?? ""}
                 onChange={(e) => updateConfig({ objectiveTemplate: e.target.value })}
+                placeholder="What should this document cover?"
                 className="mt-1 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] p-2 text-white"
               />
             </label>
+
+            <div>
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[#9eb6a0]">
+                  Document Body / Sections Template
+                </span>
+                <span className="text-[10px] text-[#7c9280]">Click chip to insert</span>
+              </div>
+              {uniqueVars.length > 0 && (
+                <div className="my-1.5 flex flex-wrap gap-1">
+                  {uniqueVars.map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() => appendVarToField("contentTemplate", v)}
+                      className="font-mono-label rounded border border-[#324635] bg-[#162018] px-1.5 py-0.5 text-[9px] text-[#c6f879] hover:border-[#c6f879]"
+                    >
+                      + {v}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <textarea
+                rows={3}
+                value={node.config.contentTemplate ?? ""}
+                onChange={(e) => updateConfig({ contentTemplate: e.target.value })}
+                placeholder="Optional custom sections or Markdown body using {{trigger.*}} and {{ai.*}}..."
+                className="mt-1 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] p-2 text-white"
+              />
+            </div>
+
+            <div className="space-y-1.5 rounded-lg border border-[#263629] bg-[#101812] p-2.5">
+              <label className="flex items-center gap-2 text-[11px] text-[#dce7da]">
+                <input
+                  type="checkbox"
+                  checked={node.config.saveToFiles !== false}
+                  onChange={(e) => updateConfig({ saveToFiles: e.target.checked })}
+                  className="accent-[#c6f879]"
+                />
+                Save actual file to Files &amp; Docs (downloadable)
+              </label>
+              <label className="flex items-center gap-2 text-[11px] text-[#dce7da]">
+                <input
+                  type="checkbox"
+                  checked={Boolean(node.config.saveToGoogleDrive)}
+                  onChange={(e) => updateConfig({ saveToGoogleDrive: e.target.checked })}
+                  className="accent-[#c6f879]"
+                />
+                Also save editable Google Doc in Google Drive
+              </label>
+            </div>
           </div>
         )}
 
@@ -827,6 +1328,113 @@ export function FlowInspector({
           </div>
         )}
 
+        {/* Step Connections Wiring Panel */}
+        {node.type !== "note" && (
+          <div className="space-y-2.5 border-t border-[#223025] pt-3">
+            <div className="flex items-center gap-1.5 font-bold text-white">
+              <Link2 size={12} className="text-[#c6f879]" /> Step Connections
+            </div>
+
+            {incomingToNode.length > 0 && (
+              <div className="text-[11px] text-[#9eb6a0]">
+                From:{" "}
+                {incomingToNode
+                  .map((e) => allNodes.find((n) => n.id === e.source)?.label || e.source)
+                  .join(", ")}
+              </div>
+            )}
+
+            {outgoingFromNode.length > 0 && (
+              <div className="space-y-1">
+                {outgoingFromNode.map((edge) => {
+                  const targetNode = allNodes.find((n) => n.id === edge.target);
+                  return (
+                    <div
+                      key={edge.id}
+                      className="flex items-center justify-between rounded border border-[#263629] bg-[#101812] px-2 py-1 text-[11px]"
+                    >
+                      <span className="truncate text-[#dce7da]">
+                        {edge.label ? `[${edge.label}] ` : ""}→ {targetNode?.label || edge.target}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onEdgesChange(edges.filter((item) => item.id !== edge.id))
+                        }
+                        className="text-[#8ea592] hover:text-rose-400"
+                        title="Disconnect"
+                      >
+                        <Unlink size={11} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {node.type !== "logic_condition" && connectableTargets.length > 0 && (
+              <div className="flex gap-1.5">
+                <select
+                  value={connectTargetId}
+                  onChange={(e) => setConnectTargetId(e.target.value)}
+                  className="h-8 flex-1 rounded border border-[#2c3d2f] bg-[#0a0f0b] px-2 text-[11px] text-white"
+                >
+                  <option value="">Connect to existing step...</option>
+                  {connectableTargets.map((target) => (
+                    <option key={target.id} value={target.id}>
+                      {target.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!connectTargetId}
+                  onClick={() => {
+                    if (!connectTargetId) return;
+                    onEdgesChange([
+                      ...edges,
+                      {
+                        id: `edge_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+                        source: node.id,
+                        sourceHandle: "default",
+                        target: connectTargetId,
+                        targetHandle: "default",
+                      },
+                    ]);
+                    setConnectTargetId("");
+                  }}
+                  className="rounded border border-[#3d5642] bg-[#1c291e] px-2.5 text-[10px] font-bold text-[#c6f879] disabled:opacity-40"
+                >
+                  Connect
+                </button>
+              </div>
+            )}
+
+            {node.type !== "logic_condition" && (
+              <div className="flex gap-1.5">
+                <select
+                  value={newNextStepType}
+                  onChange={(e) => setNewNextStepType(e.target.value as FlowNodeType)}
+                  className="h-8 flex-1 rounded border border-[#2c3d2f] bg-[#0a0f0b] px-2 text-[11px] text-white"
+                >
+                  {BRANCH_STEP_OPTIONS.map((opt) => (
+                    <option key={opt.type} value={opt.type}>
+                      + Next: {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => onCreateConnectedStep?.(node.id, "default", newNextStepType)}
+                  className="rounded border border-[#3d5642] bg-[#1c291e] px-2.5 text-[10px] font-bold text-[#c6f879]"
+                >
+                  + Add Step
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Last Execution Output Trace for this Node */}
         {trace && (
           <div className="space-y-2 border-t border-[#223025] pt-3">
@@ -844,6 +1452,27 @@ export function FlowInspector({
                 </span>
               )}
             </div>
+            {typeof trace.output?.downloadUrl === "string" && (
+              <a
+                href={trace.output.downloadUrl}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#c6f879] px-3 py-1.5 text-[11px] font-extrabold text-[#0b140a] hover:brightness-105"
+              >
+                <Download size={12} /> Download{" "}
+                {typeof trace.output.filename === "string"
+                  ? trace.output.filename
+                  : "Generated Document"}
+              </a>
+            )}
+            {typeof trace.output?.driveWebViewLink === "string" && (
+              <a
+                href={trace.output.driveWebViewLink}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#3d5642] bg-[#141f16] px-3 py-1.5 text-[11px] font-bold text-[#c6f879]"
+              >
+                <ExternalLink size={12} /> Open in Google Drive
+              </a>
+            )}
             {trace.error && (
               <div className="rounded-lg border border-rose-500/40 bg-rose-950/30 p-2 text-[11px] text-rose-200">
                 {trace.error}

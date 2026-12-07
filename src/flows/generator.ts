@@ -175,11 +175,17 @@ function synthesizeFlowFromKeywords(prompt: string): GeneratedFlowOutput {
       id: "node_cond_1",
       type: "logic_condition",
       label: "Depends on Check",
-      subtitle: "Route execution conditionally",
+      subtitle: "Branch True & False conditions",
       config: {
         fieldPath: "trigger.email",
         operator: "not_empty",
         compareValue: "",
+        logicCombinator: "all",
+        conditions: [
+          { id: "cond_1", fieldPath: "trigger.email", operator: "not_empty", compareValue: "" },
+        ],
+        trueLabel: "True",
+        falseLabel: "False",
       },
     });
     lastId = condNode.id;
@@ -196,27 +202,36 @@ function synthesizeFlowFromKeywords(prompt: string): GeneratedFlowOutput {
   }
 
   if (lower.includes("doc") || lower.includes("pdf") || lower.includes("sop") || lower.includes("report")) {
-    pushNode({
-      id: "node_doc_1",
-      type: "action_document",
-      label: "Generate Document",
-      subtitle: "Build structured Markdown deliverable",
-      config: {
-        docType: "process_workflow",
-        titleTemplate: "Workflow Summary — {{trigger.company}}",
-        objectiveTemplate: "{{ai.summary}}",
+    const condPrev = nodes.find((n) => n.type === "logic_condition");
+    pushNode(
+      {
+        id: "node_doc_1",
+        type: "action_document",
+        label: "Generate Document",
+        subtitle: "Export real PDF/DOCX & save to Files",
+        config: {
+          docType: lower.includes("sop") ? "sop" : "process_workflow",
+          docOutputFormat: "pdf",
+          docGenerationMode: "ai_generate",
+          saveToFiles: true,
+          titleTemplate: "Workflow Document — {{trigger.company}}",
+          objectiveTemplate: "{{ai.summary}}",
+        },
       },
-    });
+      condPrev && lastId === condPrev.id ? { handleFrom: "true", label: "True", yOffset: -90 } : undefined,
+    );
   }
 
   if (lower.includes("email") || lower.includes("gmail") || lower.includes("mail") || lower.includes("send")) {
     const condPrev = nodes.find((n) => n.type === "logic_condition");
-    pushNode(
-      {
+    const branchFromCond = condPrev && !edges.some((e) => e.source === condPrev.id && e.sourceHandle === "false") && edges.some((e) => e.source === condPrev.id && e.sourceHandle === "true");
+    if (branchFromCond && condPrev) {
+      const built: FlowNode = {
         id: "node_email_1",
         type: "action_email",
         label: "Send Personalized Email",
         subtitle: "Queue approval or Gmail draft/send",
+        position: { x: cursorX - 340, y: baseY + 110 },
         config: {
           deliveryMode: "approval_queue",
           allowUnattendedSend: false,
@@ -224,9 +239,34 @@ function synthesizeFlowFromKeywords(prompt: string): GeneratedFlowOutput {
           subjectTemplate: "{{ai.personalizedSubject}}",
           bodyTemplate: "{{ai.personalizedBody}}",
         },
-      },
-      condPrev && lastId === condPrev.id ? { handleFrom: "true", label: "Matched" } : undefined,
-    );
+      };
+      nodes.push(built);
+      edges.push({
+        id: `edge_synth_${stepCounter++}`,
+        source: condPrev.id,
+        sourceHandle: "false",
+        target: built.id,
+        targetHandle: "default",
+        label: "False",
+      });
+    } else {
+      pushNode(
+        {
+          id: "node_email_1",
+          type: "action_email",
+          label: "Send Personalized Email",
+          subtitle: "Queue approval or Gmail draft/send",
+          config: {
+            deliveryMode: "approval_queue",
+            allowUnattendedSend: false,
+            toTemplate: "{{trigger.email}}",
+            subjectTemplate: "{{ai.personalizedSubject}}",
+            bodyTemplate: "{{ai.personalizedBody}}",
+          },
+        },
+        condPrev && lastId === condPrev.id ? { handleFrom: "true", label: "True" } : undefined,
+      );
+    }
   }
 
   if (lower.includes("http") || lower.includes("api") || lower.includes("slack") || lower.includes("webhook")) {

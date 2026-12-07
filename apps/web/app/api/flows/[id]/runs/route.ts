@@ -3,6 +3,15 @@ import { requireApiAuth, withDynamicApiHandler } from "@matrix/api/handlers";
 import { getDb } from "@matrix/database/client";
 import { getOwnedFlow } from "@matrix/flows/service";
 
+function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
 export const GET = withDynamicApiHandler(async (req, { params }) => {
   const auth = await requireApiAuth(req);
   const flow = await getOwnedFlow(auth, params.id);
@@ -23,9 +32,11 @@ export const GET = withDynamicApiHandler(async (req, { params }) => {
       flowId: r.flowId,
       triggerType: r.triggerType,
       status: r.status,
-      triggerPayload: JSON.parse(r.triggerPayloadJson),
-      steps: JSON.parse(r.nodeResultsJson),
-      finalOutput: r.finalOutputJson ? JSON.parse(r.finalOutputJson) : null,
+      triggerPayload: safeParseJson<Record<string, unknown>>(r.triggerPayloadJson, {}),
+      steps: safeParseJson<unknown[]>(r.nodeResultsJson, []),
+      finalOutput: r.finalOutputJson
+        ? safeParseJson<Record<string, unknown> | null>(r.finalOutputJson, null)
+        : null,
       error: r.error,
       startedAt: r.startedAt.toISOString(),
       completedAt: r.completedAt ? r.completedAt.toISOString() : null,

@@ -14,6 +14,10 @@ import {
   evaluateProcurementQuotes,
   SupplierQuoteSchema,
 } from "../../procurement/landed-cost";
+import {
+  extractFlowApprovalMetadata,
+  syncWorkflowRunApprovalOutcome,
+} from "../../flows/approval-sync";
 import { MatrixError } from "../../shared/errors";
 import { summarizeTabularData, AnalyticsDatasetSchema } from "../analytics/summarizer";
 import {
@@ -943,7 +947,12 @@ const toolsList: ErasedMatrixTool[] = [
       properties: {
         rows: {
           type: "array",
-          items: { type: "object" },
+          items: {
+            type: "object",
+            properties: {
+              key: { type: "string" },
+            },
+          },
         },
         groupByColumn: { type: "string" },
       },
@@ -1020,8 +1029,13 @@ const toolsList: ErasedMatrixTool[] = [
       properties: {
         spreadsheetId: { type: "string" },
         range: { type: "string" },
-        values: { type: "array" },
-        rowObject: { type: "object" },
+        values: { type: "array", items: { type: "string" } },
+        rowObject: {
+          type: "object",
+          properties: {
+            column: { type: "string" },
+          },
+        },
       },
       required: ["spreadsheetId"],
     },
@@ -1119,12 +1133,25 @@ export async function approveAndExecuteAction(
     payload?: unknown;
   };
   const toolInput = previewPayload.payload ?? previewPayload;
+  const flowMeta = extractFlowApprovalMetadata(record.payloadJson);
 
-  // Mark approved before execution to prevent race double-execution
-  await prisma.approval.update({
-    where: { id: record.id },
+  // Atomically claim the approval so concurrent requests cannot double-execute it
+  const claimed = await prisma.approval.updateMany({
+    where: {
+      id: record.id,
+      tenantId: ctx.tenantId,
+      userId: ctx.userId,
+      status: { in: ["pending", "failed"] },
+    },
     data: { status: "approved", decidedAt: new Date() },
   });
+  if (claimed.count === 0) {
+    throw new MatrixError({
+      code: "VALIDATION_ERROR",
+      statusCode: 409,
+      message: `Approval "${approvalId}" has already been claimed or decided.`,
+    });
+  }
   if (isRetry) {
     await recordAuditLog({
       tenantId: ctx.tenantId,
@@ -1154,17 +1181,42 @@ export async function approveAndExecuteAction(
         resultJson: JSON.stringify(result.output ?? {}),
       },
     });
+    if (flowMeta?.flowRunId) {
+      await syncWorkflowRunApprovalOutcome({
+        tenantId: ctx.tenantId,
+        userId: ctx.userId,
+        flowRunId: flowMeta.flowRunId,
+        flowId: flowMeta.flowId,
+        flowNodeId: flowMeta.flowNodeId,
+        approvalId: record.id,
+        outcome: "executed",
+        result: result.output,
+      });
+    }
     return { approval: updated, result };
   } catch (err) {
+    const errMsg = err instanceof Error ? err.message : "Execution failed";
     await prisma.approval.update({
       where: { id: record.id },
       data: {
         status: "failed",
         resultJson: JSON.stringify({
-          error: err instanceof Error ? err.message : "Execution failed",
+          error: errMsg,
         }),
       },
     });
+    if (flowMeta?.flowRunId) {
+      await syncWorkflowRunApprovalOutcome({
+        tenantId: ctx.tenantId,
+        userId: ctx.userId,
+        flowRunId: flowMeta.flowRunId,
+        flowId: flowMeta.flowId,
+        flowNodeId: flowMeta.flowNodeId,
+        approvalId: record.id,
+        outcome: "failed",
+        error: errMsg,
+      });
+    }
     await recordAuditLog({
       tenantId: ctx.tenantId,
       userId: ctx.userId,
@@ -1174,7 +1226,7 @@ export async function approveAndExecuteAction(
       outcome: "failure",
       detail: {
         toolName: record.toolName,
-        error: err instanceof Error ? err.message : "unknown",
+        error: errMsg,
       },
     });
     throw err;
