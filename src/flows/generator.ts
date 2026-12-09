@@ -249,7 +249,7 @@ function synthesizeFlowFromKeywords(prompt: string): GeneratedFlowOutput {
         targetHandle: "default",
         label: "False",
       });
-    } else {
+    } else if (!lower.includes("whatsapp")) {
       pushNode(
         {
           id: "node_email_1",
@@ -267,6 +267,28 @@ function synthesizeFlowFromKeywords(prompt: string): GeneratedFlowOutput {
         condPrev && lastId === condPrev.id ? { handleFrom: "true", label: "True" } : undefined,
       );
     }
+  }
+
+  if (lower.includes("whatsapp") || lower.includes("wa ")) {
+    const docPrev = nodes.find((n) => n.type === "action_document");
+    const condPrev = nodes.find((n) => n.type === "logic_condition");
+    pushNode(
+      {
+        id: "node_whatsapp_1",
+        type: "action_whatsapp",
+        label: "Send WhatsApp Message",
+        subtitle: "WhatsApp Web Linked Device",
+        config: {
+          waMode: docPrev ? "document" : "text",
+          waDeliveryMode: "approval_queue",
+          waAllowUnattendedSend: false,
+          waRecipientTemplate: "{{trigger.phone}}",
+          waTextTemplate: "Hi {{trigger.name}}, {{ai.summary}}",
+          ...(docPrev ? { waFileUrlTemplate: "{{doc.publicDownloadUrl}}", waFilenameTemplate: "{{doc.filename}}" } : {}),
+        },
+      },
+      condPrev && lastId === condPrev.id ? { handleFrom: "true", label: "True" } : undefined,
+    );
   }
 
   if (lower.includes("http") || lower.includes("api") || lower.includes("slack") || lower.includes("webhook")) {
@@ -321,8 +343,8 @@ export async function generateFlowGraphFromPrompt(
           `Allowed node.type values strictly: ${FLOW_NODE_TYPES.join(", ")}.`,
           "Return ONLY raw valid JSON matching { name, description, nodes: [{ id, type, label, subtitle, position: {x, y}, config }], edges: [{ id, source, sourceHandle, target, targetHandle, label? }] }.",
           "Layout nodes left-to-right cleanly with ~340px horizontal spacing starting at x=60, y=150.",
-          "Available template variables use double braces like {{trigger.email}}, {{sheet.rowCount}}, {{ai.personalizedSubject}}, {{ai.personalizedBody}}.",
-          "For action_email ALWAYS set deliveryMode: 'approval_queue' and allowUnattendedSend: false by default for safety.",
+          "Available template variables use double braces like {{trigger.email}}, {{trigger.phone}}, {{sheet.rowCount}}, {{ai.personalizedSubject}}, {{ai.personalizedBody}}, {{doc.publicDownloadUrl}}.",
+          "For action_email ALWAYS set deliveryMode: 'approval_queue' and allowUnattendedSend: false, and for action_whatsapp ALWAYS set waDeliveryMode: 'approval_queue' and waAllowUnattendedSend: false by default for safety.",
         ].join("\n"),
         messages: [{ role: "user", content: prompt }],
         temperature: 0.2,

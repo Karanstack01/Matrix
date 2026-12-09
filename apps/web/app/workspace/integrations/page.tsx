@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   AlertTriangle,
@@ -10,6 +11,7 @@ import {
   Lock,
   Mail,
   MapPin,
+  MessageCircle,
   Navigation,
   PlugZap,
   RefreshCw,
@@ -103,6 +105,31 @@ interface ConnectorsStatus {
   };
 }
 
+interface McpToolItem {
+  id: string;
+  toolName: string;
+  qualifiedName: string;
+  description: string;
+  risk: "read" | "write";
+  allowed: boolean;
+}
+
+interface McpServerItem {
+  id: string;
+  name: string;
+  endpointUrl: string;
+  transport: string;
+  authType: "none" | "bearer" | "custom_header";
+  authHeaderName?: string | null;
+  hasAuthToken: boolean;
+  keyHint?: string | null;
+  enabled: boolean;
+  status: string;
+  lastError?: string | null;
+  lastSyncedAt?: string | null;
+  tools: McpToolItem[];
+}
+
 export default function IntegrationsPage() {
   const {
     locationPermission,
@@ -125,8 +152,24 @@ export default function IntegrationsPage() {
   const [mapsProvider, setMapsProvider] = useState<"nominatim" | "google" | "mapbox">("nominatim");
   const [mapsApiKey, setMapsApiKey] = useState("");
 
+  // MCP Servers (Model Context Protocol)
+  const [mcpServers, setMcpServers] = useState<McpServerItem[]>([]);
+  const [mcpName, setMcpName] = useState("");
+  const [mcpUrl, setMcpUrl] = useState("");
+  const [mcpAuthType, setMcpAuthType] = useState<"none" | "bearer" | "custom_header">("none");
+  const [mcpHeaderName, setMcpHeaderName] = useState("");
+  const [mcpToken, setMcpToken] = useState("");
+  const [mcpBusyId, setMcpBusyId] = useState<string | null>(null);
+
   const load = useCallback(async () => {
-    const res = await fetch("/api/integrations");
+    const [res, mcpRes] = await Promise.all([
+      fetch("/api/integrations"),
+      fetch("/api/integrations/mcp"),
+    ]);
+    if (mcpRes.ok) {
+      const mData = (await mcpRes.json()) as { servers: McpServerItem[] };
+      setMcpServers(mData.servers ?? []);
+    }
     if (!res.ok) return;
     const d = (await res.json()) as {
       integrations: IntegrationItem[];
@@ -292,7 +335,96 @@ export default function IntegrationsPage() {
     await load();
   };
 
-  const clearConnector = async (service: "google_oauth_app" | "web_search" | "maps") => {
+  const createMcpServer = async (e: FormEvent) => {
+    e.preventDefault();
+    setMessage(null);
+    const res = await fetch("/api/integrations/mcp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: mcpName.trim(),
+        endpointUrl: mcpUrl.trim(),
+        authType: mcpAuthType,
+        authHeaderName: mcpHeaderName.trim() || undefined,
+        authToken: mcpToken.trim() || undefined,
+      }),
+    });
+    const d = (await res.json()) as { error?: { message?: string } };
+    if (!res.ok) {
+      setMessage({ text: d.error?.message || "Failed to register MCP server.", tone: "error" });
+      return;
+    }
+    setMcpName("");
+    setMcpUrl("");
+    setMcpToken("");
+    setMessage({
+      text: "MCP server added. Click 'Sync Tools' to discover tools safely (all tools start disabled until allowlisted).",
+      tone: "ok",
+    });
+    await load();
+  };
+
+  const syncMcpServer = async (id: string) => {
+    setMcpBusyId(id);
+    setMessage(null);
+    try {
+      const res = await fetch(`/api/integrations/mcp/${id}/sync`, { method: "POST" });
+      const d = (await res.json()) as {
+        server?: McpServerItem;
+        error?: { message?: string };
+      };
+      if (!res.ok) {
+        setMessage({ text: d.error?.message || "MCP sync failed.", tone: "error" });
+      } else {
+        setMessage({
+          text: `Synced ${d.server?.tools.length ?? 0} tool(s) from ${d.server?.name}. Enable allowed tools below.`,
+          tone: "ok",
+        });
+      }
+      await load();
+    } finally {
+      setMcpBusyId(null);
+    }
+  };
+
+  const patchMcpServer = async (
+    id: string,
+    body: {
+      enabled?: boolean;
+      toolUpdates?: Array<{ toolName: string; allowed?: boolean; risk?: "read" | "write" }>;
+    },
+  ) => {
+    setMcpBusyId(id);
+    try {
+      const res = await fetch(`/api/integrations/mcp/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const d = (await res.json()) as { error?: { message?: string } };
+        setMessage({ text: d.error?.message || "Failed to update MCP settings.", tone: "error" });
+      }
+      await load();
+    } finally {
+      setMcpBusyId(null);
+    }
+  };
+
+  const deleteMcpServer = async (id: string) => {
+    setMcpBusyId(id);
+    try {
+      await fetch(`/api/integrations/mcp/${id}`, { method: "DELETE" });
+      setMessage({ text: "MCP server deleted cleanly.", tone: "ok" });
+      await load();
+    } finally {
+      setMcpBusyId(null);
+    }
+  };
+
+  const clearConnector = async (
+    service: "google_oauth_app" | "web_search" | "maps",
+  ) => {
     await fetch("/api/integrations/config", {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
@@ -302,7 +434,10 @@ export default function IntegrationsPage() {
     await load();
   };
 
-  const toggleConnector = async (service: "web_search" | "maps", enabled: boolean) => {
+  const toggleConnector = async (
+    service: "web_search" | "maps",
+    enabled: boolean,
+  ) => {
     const res = await fetch("/api/integrations/config", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -816,6 +951,237 @@ export default function IntegrationsPage() {
               </div>
             </div>
           </div>
+        </div>
+
+        {/* Section 2B: Perisclaw WhatsApp Web Linked Device Card */}
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#263629] bg-[#101812] p-6">
+          <div className="flex items-start gap-3.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#334737] bg-[#172319] text-[#c6f879]">
+              <MessageCircle size={18} />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-bold text-white">
+                  WhatsApp Web Linked Device (Perisclaw Architecture)
+                </h2>
+                <span className="font-mono-label rounded bg-[#213123] px-2 py-0.5 text-[10px] text-[#c6f879]">
+                  QR + FULL CONTROL
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-[#8ea592]">
+                Pair your live WhatsApp via QR scan or 8-digit pairing code to control all chats &amp; groups, run AI auto-pilot rules, approve drafts, and trigger MATRIX directly from WhatsApp Self-Chat.
+              </p>
+            </div>
+          </div>
+
+          <Link
+            href="/workspace/whatsapp"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#c6f879] px-4 text-xs font-extrabold text-[#0b140a] hover:bg-[#dcffa6]"
+          >
+            Open WhatsApp Command Center -&gt;
+          </Link>
+        </div>
+
+        {/* Section 2.75: Model Context Protocol (MCP) Client & Server */}
+        <div className="rounded-xl border border-[#263629] bg-[#101812] p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-white">
+                MCP Connectivity (Model Context Protocol)
+              </h2>
+              <p className="mt-1 text-xs text-[#8ea592]">
+                Connect Streamable HTTP MCP servers with SSRF protection &amp; encrypted credentials. Discovered tools stay blocked until explicitly allowlisted; write tools always enforce the Approval Queue.
+              </p>
+            </div>
+            <span className="font-mono-label rounded bg-[#141f16] px-2.5 py-1 text-[10px] text-[#c6f879]">
+              MATRIX SERVER: POST /api/mcp
+            </span>
+          </div>
+
+          <form onSubmit={createMcpServer} className="grid gap-3 rounded-xl border border-[#243227] bg-[#0c120d] p-4 md:grid-cols-5">
+            <label className="text-xs">
+              <span className="text-[#8ea592]">Server Name</span>
+              <input
+                type="text"
+                required
+                value={mcpName}
+                onChange={(e) => setMcpName(e.target.value)}
+                placeholder="e.g. erp_mcp"
+                className="mt-1 h-9 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2.5 text-xs text-white"
+              />
+            </label>
+            <label className="text-xs md:col-span-2">
+              <span className="text-[#8ea592]">HTTPS MCP Endpoint URL</span>
+              <input
+                type="url"
+                required
+                value={mcpUrl}
+                onChange={(e) => setMcpUrl(e.target.value)}
+                placeholder="https://mcp.example.com/rpc"
+                className="mt-1 h-9 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2.5 text-xs text-white"
+              />
+            </label>
+            <label className="text-xs">
+              <span className="text-[#8ea592]">Auth Type</span>
+              <select
+                value={mcpAuthType}
+                onChange={(e) =>
+                  setMcpAuthType(e.target.value as "none" | "bearer" | "custom_header")
+                }
+                className="mt-1 h-9 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2 text-xs text-white"
+              >
+                <option value="none">None</option>
+                <option value="bearer">Bearer Token</option>
+                <option value="custom_header">Custom Header</option>
+              </select>
+            </label>
+            <div className="flex items-end gap-2">
+              <button
+                type="submit"
+                className="h-9 w-full rounded-lg bg-[#c6f879] px-3 text-xs font-extrabold text-[#0b140a] hover:bg-[#dcffa6]"
+              >
+                Add MCP Server
+              </button>
+            </div>
+            {mcpAuthType !== "none" && (
+              <>
+                {mcpAuthType === "custom_header" && (
+                  <label className="text-xs md:col-span-2">
+                    <span className="text-[#8ea592]">Header Name</span>
+                    <input
+                      type="text"
+                      value={mcpHeaderName}
+                      onChange={(e) => setMcpHeaderName(e.target.value)}
+                      placeholder="X-MCP-Token"
+                      className="mt-1 h-9 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2.5 text-xs text-white"
+                    />
+                  </label>
+                )}
+                <label className="text-xs md:col-span-3">
+                  <span className="text-[#8ea592]">Token / Secret (AES-256 Encrypted)</span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={mcpToken}
+                    onChange={(e) => setMcpToken(e.target.value)}
+                    placeholder="Paste MCP token..."
+                    className="mt-1 h-9 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2.5 text-xs text-white"
+                  />
+                </label>
+              </>
+            )}
+          </form>
+
+          {mcpServers.length === 0 ? (
+            <p className="text-xs text-[#7c9280]">No external MCP servers connected yet.</p>
+          ) : (
+            <div className="space-y-3">
+              {mcpServers.map((srv) => (
+                <div
+                  key={srv.id}
+                  className="rounded-xl border border-[#253328] bg-[#0c120d] p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-bold text-white">{srv.name}</span>
+                        <span className="font-mono-label rounded bg-[#18241a] px-2 py-0.5 text-[10px] uppercase text-[#c6f879]">
+                          {srv.status}
+                        </span>
+                        {srv.keyHint && (
+                          <span className="font-mono-label text-[10px] text-[#7c9280]">
+                            auth: {srv.keyHint}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[#8ea592]">{srv.endpointUrl}</div>
+                      {srv.lastError && (
+                        <div className="mt-1 text-[11px] text-rose-300">Error: {srv.lastError}</div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={mcpBusyId === srv.id}
+                        onClick={() => syncMcpServer(srv.id)}
+                        className="rounded-lg border border-[#324635] px-2.5 py-1.5 text-[11px] font-bold text-[#dbe9d9] hover:border-[#c6f879] disabled:opacity-50"
+                      >
+                        {mcpBusyId === srv.id ? "Working..." : "Sync Tools"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={mcpBusyId === srv.id}
+                        onClick={() => patchMcpServer(srv.id, { enabled: !srv.enabled })}
+                        className="rounded-lg border border-[#324635] px-2.5 py-1.5 text-[11px] font-bold text-[#dbe9d9] hover:border-[#c6f879] disabled:opacity-50"
+                      >
+                        {srv.enabled ? "Disable" : "Enable"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={mcpBusyId === srv.id}
+                        onClick={() => deleteMcpServer(srv.id)}
+                        className="rounded-lg border border-rose-500/40 px-2.5 py-1.5 text-[11px] font-bold text-rose-200 disabled:opacity-50"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+
+                  {srv.tools.length > 0 && (
+                    <div className="divide-y divide-[#1d291f] rounded-lg border border-[#1f2c21] bg-[#0a0f0b] px-3">
+                      {srv.tools.map((t) => (
+                        <div
+                          key={t.id}
+                          className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="font-mono-label text-[11px] font-bold text-white">
+                              {t.toolName}{" "}
+                              <span className="text-[10px] font-normal text-[#7c9280]">
+                                ({t.qualifiedName})
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#8ea592]">{t.description}</p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <select
+                              value={t.risk}
+                              onChange={(e) =>
+                                patchMcpServer(srv.id, {
+                                  toolUpdates: [
+                                    { toolName: t.toolName, risk: e.target.value as "read" | "write" },
+                                  ],
+                                })
+                              }
+                              className="rounded border border-[#2c3d2f] bg-[#101812] px-2 py-1 text-[10px] text-white"
+                            >
+                              <option value="write">Write (Approval Gate)</option>
+                              <option value="read">Read-Only</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                patchMcpServer(srv.id, {
+                                  toolUpdates: [{ toolName: t.toolName, allowed: !t.allowed }],
+                                })
+                              }
+                              className={`rounded border px-2.5 py-1 text-[10px] font-bold ${
+                                t.allowed
+                                  ? "border-[#c6f879] bg-[#213123] text-[#c6f879]"
+                                  : "border-[#2c3d2f] bg-[#101812] text-[#8ea592]"
+                              }`}
+                            >
+                              {t.allowed ? "Allowed" : "Blocked"}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Section 3: Server Tool Execution Permissions Matrix */}

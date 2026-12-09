@@ -10,6 +10,7 @@ import {
   getOwnedFlow,
   sanitizeFlowRecord,
 } from "@matrix/flows/service";
+import { extractFlowScheduleConfig } from "@matrix/flows/schedule";
 import { extractFlowFormConfig, UpdateFlowSchema, type FlowNode } from "@matrix/flows/types";
 import { recordAuditLog } from "@matrix/observability/audit";
 import { MatrixError } from "@matrix/shared/errors";
@@ -36,6 +37,7 @@ export const PATCH = withDynamicApiHandler(async (req, { requestId, params }) =>
   }
   const nextNodes = body.nodes ?? existingNodes;
   const hasFormNode = Boolean(extractFlowFormConfig(nextNodes));
+  const schedCfg = body.nodes ? extractFlowScheduleConfig(nextNodes) : null;
 
   let nextFormSlug =
     body.formSlug !== undefined ? body.formSlug : existing.formSlug;
@@ -66,6 +68,14 @@ export const PATCH = withDynamicApiHandler(async (req, { requestId, params }) =>
       ...(body.nodes !== undefined ? { nodesJson: JSON.stringify(body.nodes) } : {}),
       ...(body.edges !== undefined ? { edgesJson: JSON.stringify(body.edges) } : {}),
       ...(body.viewport !== undefined ? { viewportJson: JSON.stringify(body.viewport) } : {}),
+      ...(schedCfg
+        ? {
+            scheduleEnabled: schedCfg.scheduleEnabled,
+            scheduleCron: schedCfg.scheduleCron,
+            scheduleTimezone: schedCfg.scheduleTimezone,
+            nextScheduledRunAt: schedCfg.nextScheduledRunAt,
+          }
+        : {}),
     },
   });
 

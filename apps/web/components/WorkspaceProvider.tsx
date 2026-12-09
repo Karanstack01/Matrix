@@ -18,6 +18,8 @@ export interface CachedUser {
   language: "en" | "hinglish";
   memoryEnabled: boolean;
   retentionDays?: number;
+  timezone?: string | null;
+  quietHoursJson?: string | null;
   createdAt?: string;
 }
 

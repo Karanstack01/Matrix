@@ -9,10 +9,11 @@ import { listMemories, upsertMemory } from "@matrix/memory/service";
 
 const CreateMemorySchema = z.object({
   projectId: z.string().nullable().optional(),
-  memoryType: z.enum(["preference", "project", "task_state", "fact"]),
+  memoryType: z.enum(["preference", "project", "task_state", "fact", "relationship"]),
   key: z.string().min(1).max(120),
   value: z.string().min(1).max(2000),
   confirmed: z.boolean().default(true),
+  ttlDays: z.number().int().min(1).max(3650).nullable().optional(),
 });
 
 export const GET = withApiHandler(async (req) => {

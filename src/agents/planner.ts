@@ -19,11 +19,19 @@ export interface ExecutionPlan {
 
 const WRITE_TOOLS = new Set([
   "gmail_send",
+  "gmail_manage_labels",
+  "gmail_mark_read_unread",
   "calendar_create",
   "calendar_update",
   "calendar_cancel",
+  "drive_create_file",
+  "drive_update_file",
   "drive_delete_file",
   "sheets_append_row",
+  "sheets_create_spreadsheet",
+  "crm_interaction_save",
+  "whatsapp_web_send",
+  "whatsapp_web_manage_chat",
 ]);
 
 /**

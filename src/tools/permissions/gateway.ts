@@ -3,7 +3,39 @@ import { recordAuditLog } from "../../observability/audit";
 import { MatrixError } from "../../shared/errors";
 import type { MatrixTool, ToolContext, ToolRisk } from "../registry/types";
 import { satisfiesGoogleScope } from "../gmail/oauth";
-import { createPendingApproval } from "./approvals";
+import { createPendingApproval, inspectApprovalIntegrity } from "./approvals";
+
+const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
+
+async function runToolWithTimeout<T>(
+  toolName: string,
+  timeoutMs: number,
+  idempotent: boolean,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return fn();
+  }
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      fn(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new MatrixError({
+              code: "TIMEOUT",
+              retryable: idempotent,
+              message: `Tool "${toolName}" timed out after ${timeoutMs}ms.`,
+            }),
+          );
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 const DEFAULT_POLICY_BY_RISK: Record<ToolRisk, "allow" | "ask"> = {
   read: "allow",
@@ -116,15 +148,20 @@ export async function authorizeAndExecuteTool<TInput, TOutput>(
           consequences: [`Executes ${tool.risk} operation ${tool.name}`],
           payload: input as Record<string, unknown>,
         };
-    const preview = context.flowMeta
-      ? {
-          ...basePreview,
-          metadata: {
-            ...(basePreview.metadata ?? {}),
-            ...context.flowMeta,
-          },
-        }
-      : basePreview;
+    const extraMeta = {
+      ...(context.flowMeta ?? {}),
+      ...(context.missionMeta ?? {}),
+    };
+    const preview =
+      Object.keys(extraMeta).length > 0
+        ? {
+            ...basePreview,
+            metadata: {
+              ...(basePreview.metadata ?? {}),
+              ...extraMeta,
+            },
+          }
+        : basePreview;
 
     const approval = await createPendingApproval({
       auth: context.auth,
@@ -172,10 +209,18 @@ export async function authorizeAndExecuteTool<TInput, TOutput>(
         message: "This approval has already been executed (idempotency guard).",
       });
     }
-    if (owned.status === "rejected") {
+    if (owned.status === "rejected" || owned.status === "expired") {
       throw new MatrixError({
         code: "TOOL_PERMISSION_DENIED",
-        message: "Cannot execute a rejected approval.",
+        message: `Cannot execute a ${owned.status} approval.`,
+      });
+    }
+    const integrity = inspectApprovalIntegrity(owned);
+    if (!integrity.valid) {
+      throw new MatrixError({
+        code: integrity.reason === "tampered" ? "POLICY_BLOCKED" : "VALIDATION_ERROR",
+        statusCode: integrity.reason === "expired" ? 410 : 403,
+        message: integrity.message,
       });
     }
   }
@@ -245,7 +290,11 @@ export async function authorizeAndExecuteTool<TInput, TOutput>(
   }
 
   try {
-    const output = await tool.execute(input, context);
+    const timeoutMs = tool.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
+    const isIdempotent = tool.idempotent ?? tool.risk === "read";
+    const output = await runToolWithTimeout(tool.name, timeoutMs, isIdempotent, () =>
+      tool.execute(input, context),
+    );
     const durationMs = Date.now() - start;
 
     await prisma.toolExecution.create({

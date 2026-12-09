@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { CheckSquare, Play, RefreshCw, ShieldAlert, Sparkles } from "lucide-react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Bell, CheckSquare, Play, RefreshCw, ShieldAlert, Sparkles } from "lucide-react";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { WorkspaceShell } from "@/components/WorkspaceShell";
 
@@ -13,6 +13,7 @@ interface ApprovalItem {
   previewTitle: string;
   previewSummary: string;
   resultJson?: string | null;
+  expiresAt?: string | null;
   createdAt: string;
 }
 
@@ -26,9 +27,55 @@ interface TaskItem {
   createdAt: string;
 }
 
+interface UserTaskItem {
+  id: string;
+  title: string;
+  status: string;
+  priority: string;
+  dueAt?: string | null;
+  createdAt: string;
+}
+
+interface ReminderItem {
+  id: string;
+  title: string;
+  scheduledFor: string;
+  timezone: string;
+  recurrence: string;
+  status: string;
+  deliveredAt?: string | null;
+}
+
+interface MissionItem {
+  id: string;
+  title: string;
+  goal: string;
+  status: string;
+  progress: number;
+  outcomeSummary?: string | null;
+  steps: Array<{
+    id: string;
+    stepOrder: number;
+    title: string;
+    status: string;
+  }>;
+}
+
 export default function TasksApprovalsPage() {
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [userTasks, setUserTasks] = useState<UserTaskItem[]>([]);
+  const [reminders, setReminders] = useState<ReminderItem[]>([]);
+  const [missions, setMissions] = useState<MissionItem[]>([]);
+  const [newMissionGoal, setNewMissionGoal] = useState("");
+  const [missionFeedback, setMissionFeedback] = useState<string | null>(null);
+  const [newTaskTitle, setNewTaskTitle] = useState("");
+  const [newTaskPriority, setNewTaskPriority] = useState<"low" | "medium" | "high" | "urgent">("medium");
+  const [newRemTitle, setNewRemTitle] = useState("");
+  const [newRemAt, setNewRemAt] = useState("");
+  const [newRemTz, setNewRemTz] = useState("Asia/Kolkata");
+  const [newRemRecurrence, setNewRemRecurrence] = useState<"none" | "daily" | "weekly" | "monthly">("none");
+  const [taskFeedback, setTaskFeedback] = useState<string | null>(null);
   const [groupBy, setGroupBy] = useState<"status" | "tool" | "flat">("status");
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const [approvalMessage, setApprovalMessage] = useState<{ text: string; tone: "ok" | "error" } | null>(null);
@@ -37,7 +84,13 @@ export default function TasksApprovalsPage() {
   const [selectedJobOutput, setSelectedJobOutput] = useState<{ id: string; type: string; markdown: string } | null>(null);
 
   const load = useCallback(async () => {
-    const [aRes, tRes] = await Promise.all([fetch("/api/approvals"), fetch("/api/tasks")]);
+    const [aRes, tRes, utRes, remRes, mRes] = await Promise.all([
+      fetch("/api/approvals"),
+      fetch("/api/tasks"),
+      fetch("/api/user-tasks"),
+      fetch("/api/reminders"),
+      fetch("/api/missions"),
+    ]);
     if (aRes.ok) {
       const d = (await aRes.json()) as { approvals: ApprovalItem[] };
       setApprovals(d.approvals ?? []);
@@ -45,6 +98,18 @@ export default function TasksApprovalsPage() {
     if (tRes.ok) {
       const d = (await tRes.json()) as { tasks: TaskItem[] };
       setTasks(d.tasks ?? []);
+    }
+    if (utRes.ok) {
+      const d = (await utRes.json()) as { tasks: UserTaskItem[] };
+      setUserTasks(d.tasks ?? []);
+    }
+    if (remRes.ok) {
+      const d = (await remRes.json()) as { reminders: ReminderItem[] };
+      setReminders(d.reminders ?? []);
+    }
+    if (mRes.ok) {
+      const d = (await mRes.json()) as { missions: MissionItem[] };
+      setMissions(d.missions ?? []);
     }
   }, []);
 
@@ -169,6 +234,104 @@ export default function TasksApprovalsPage() {
     (acc[key] ??= []).push(item);
     return acc;
   }, {});
+
+  const addUserTask = async (e: FormEvent) => {
+    e.preventDefault();
+    setTaskFeedback(null);
+    const res = await fetch("/api/user-tasks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: newTaskTitle.trim(), priority: newTaskPriority }),
+    });
+    if (res.ok) {
+      setNewTaskTitle("");
+      await load();
+    } else {
+      const d = (await res.json()) as { error?: { message?: string } };
+      setTaskFeedback(d.error?.message || "Failed to add task.");
+    }
+  };
+
+  const toggleUserTaskDone = async (t: UserTaskItem) => {
+    await fetch(`/api/user-tasks/${t.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: t.status === "completed" ? "pending" : "completed" }),
+    });
+    await load();
+  };
+
+  const addReminder = async (e: FormEvent) => {
+    e.preventDefault();
+    setTaskFeedback(null);
+    const iso = new Date(newRemAt).toISOString();
+    const res = await fetch("/api/reminders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: newRemTitle.trim(),
+        scheduledFor: iso,
+        timezone: newRemTz.trim() || undefined,
+        recurrence: newRemRecurrence,
+      }),
+    });
+    if (res.ok) {
+      setNewRemTitle("");
+      setNewRemAt("");
+      await load();
+    } else {
+      const d = (await res.json()) as { error?: { message?: string } };
+      setTaskFeedback(d.error?.message || "Failed to schedule reminder.");
+    }
+  };
+
+  const cancelReminderItem = async (id: string) => {
+    await fetch(`/api/reminders/${id}`, { method: "DELETE" });
+    await load();
+  };
+
+  const runRemindersTick = async () => {
+    setTaskFeedback(null);
+    const res = await fetch("/api/cron/tick", { method: "POST" });
+    const d = (await res.json()) as {
+      summary?: { reminders?: { deliveredIds?: string[]; deferredQuietIds?: string[] } };
+    };
+    setTaskFeedback(
+      `Scheduler tick: ${d.summary?.reminders?.deliveredIds?.length ?? 0} delivered, ${d.summary?.reminders?.deferredQuietIds?.length ?? 0} deferred (quiet hours).`,
+    );
+    await load();
+  };
+
+  const createNewMission = async (e: FormEvent) => {
+    e.preventDefault();
+    setMissionFeedback(null);
+    const res = await fetch("/api/missions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ goal: newMissionGoal.trim(), autoStart: true }),
+    });
+    if (res.ok) {
+      setNewMissionGoal("");
+      setMissionFeedback("Mission created & started cleanly.");
+      await load();
+    } else {
+      const d = (await res.json()) as { error?: { message?: string } };
+      setMissionFeedback(d.error?.message || "Failed to start mission.");
+    }
+  };
+
+  const controlMission = async (id: string, mode: "resume" | "pause" | "cancel") => {
+    if (mode === "resume") {
+      await fetch(`/api/missions/${id}`, { method: "POST" });
+    } else {
+      await fetch(`/api/missions/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: mode }),
+      });
+    }
+    await load();
+  };
 
   return (
     <WorkspaceShell
@@ -310,6 +473,9 @@ export default function TasksApprovalsPage() {
                           <div className="min-w-0 flex-1">
                             <div className="font-mono-label text-[10px] text-[#c6f879]">
                               {a.toolName} · {a.risk} · status: {a.status}
+                              {a.expiresAt && a.status === "pending"
+                                ? ` · expires: ${new Date(a.expiresAt).toLocaleString()}`
+                                : ""}
                             </div>
                             <div className="mt-1 text-sm font-bold text-white">{a.previewTitle}</div>
                             <div className="text-xs text-[#91a795]">{a.previewSummary}</div>
@@ -397,6 +563,239 @@ export default function TasksApprovalsPage() {
                     >
                       Inspect Output
                     </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* Durable Personal Tasks & Timezone Reminders */}
+        <div className="grid gap-6 lg:grid-cols-2">
+          <div className="rounded-xl border border-[#263629] bg-[#101812] p-6 space-y-4">
+            <h2 className="flex items-center gap-2 text-base font-bold text-white">
+              <CheckSquare size={17} className="text-[#c6f879]" /> My Tasks ({userTasks.length})
+            </h2>
+            <form onSubmit={addUserTask} className="flex flex-wrap gap-2">
+              <input
+                required
+                value={newTaskTitle}
+                onChange={(e) => setNewTaskTitle(e.target.value)}
+                placeholder="Add a durable task..."
+                className="h-9 min-w-0 flex-1 rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-3 text-xs text-white"
+              />
+              <select
+                value={newTaskPriority}
+                onChange={(e) =>
+                  setNewTaskPriority(e.target.value as "low" | "medium" | "high" | "urgent")
+                }
+                className="h-9 rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2 text-xs text-white"
+              >
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+                <option value="urgent">Urgent</option>
+              </select>
+              <button
+                type="submit"
+                className="h-9 rounded-lg bg-[#c6f879] px-3 text-xs font-extrabold text-[#0b140a]"
+              >
+                Add
+              </button>
+            </form>
+            <div className="max-h-[260px] divide-y divide-[#223025] overflow-y-auto pr-1">
+              {userTasks.length === 0 ? (
+                <p className="py-4 text-xs text-[#7c9280]">No tasks created yet.</p>
+              ) : (
+                userTasks.map((ut) => (
+                  <div key={ut.id} className="flex items-center justify-between gap-2 py-2.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => toggleUserTaskDone(ut)}
+                      className={`text-left font-medium ${
+                        ut.status === "completed" ? "line-through text-[#7c9280]" : "text-white"
+                      }`}
+                    >
+                      [{ut.status}] {ut.title}
+                    </button>
+                    <span className="font-mono-label rounded bg-[#18241a] px-2 py-0.5 text-[10px] uppercase text-[#c6f879]">
+                      {ut.priority}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-[#263629] bg-[#101812] p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-base font-bold text-white">
+                <Bell size={17} className="text-[#c6f879]" /> Scheduled Reminders ({reminders.length})
+              </h2>
+              <button
+                type="button"
+                onClick={runRemindersTick}
+                className="rounded-md border border-[#2f4232] px-2.5 py-1 text-[11px] font-bold text-[#dbe9d9] hover:border-[#c6f879]"
+              >
+                Run Scheduler Tick
+              </button>
+            </div>
+            <form onSubmit={addReminder} className="grid gap-2 sm:grid-cols-2">
+              <input
+                required
+                value={newRemTitle}
+                onChange={(e) => setNewRemTitle(e.target.value)}
+                placeholder="Reminder title..."
+                className="h-9 rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-3 text-xs text-white sm:col-span-2"
+              />
+              <input
+                required
+                type="datetime-local"
+                value={newRemAt}
+                onChange={(e) => setNewRemAt(e.target.value)}
+                className="h-9 rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2.5 text-xs text-white"
+              />
+              <input
+                required
+                value={newRemTz}
+                onChange={(e) => setNewRemTz(e.target.value)}
+                placeholder="Timezone (e.g. Asia/Kolkata)"
+                className="h-9 rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2.5 text-xs text-white"
+              />
+              <select
+                value={newRemRecurrence}
+                onChange={(e) =>
+                  setNewRemRecurrence(e.target.value as "none" | "daily" | "weekly" | "monthly")
+                }
+                className="h-9 rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2 text-xs text-white"
+              >
+                <option value="none">One-time</option>
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+                <option value="monthly">Monthly</option>
+              </select>
+              <button
+                type="submit"
+                className="h-9 rounded-lg bg-[#c6f879] px-3 text-xs font-extrabold text-[#0b140a]"
+              >
+                Schedule Reminder
+              </button>
+            </form>
+            {taskFeedback && (
+              <div className="rounded-lg border border-[#324635] bg-[#121d14] px-3 py-2 text-xs text-[#c6f879]">
+                {taskFeedback}
+              </div>
+            )}
+            <div className="max-h-[220px] divide-y divide-[#223025] overflow-y-auto pr-1">
+              {reminders.length === 0 ? (
+                <p className="py-4 text-xs text-[#7c9280]">No reminders scheduled yet.</p>
+              ) : (
+                reminders.map((r) => (
+                  <div key={r.id} className="flex items-center justify-between gap-2 py-2.5 text-xs">
+                    <div>
+                      <div className="font-semibold text-white">{r.title}</div>
+                      <div className="font-mono-label text-[10px] text-[#839a87]">
+                        {new Date(r.scheduledFor).toLocaleString()} · {r.timezone} · {r.recurrence} · {r.status}
+                      </div>
+                    </div>
+                    {r.status === "pending" && (
+                      <button
+                        type="button"
+                        onClick={() => cancelReminderItem(r.id)}
+                        className="rounded border border-rose-500/40 px-2 py-1 text-[10px] text-rose-200"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Resumable Multi-Step Missions */}
+        <div className="rounded-xl border border-[#263629] bg-[#101812] p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-base font-bold text-white">
+              <Sparkles size={17} className="text-[#c6f879]" /> Resumable Missions ({missions.length})
+            </h2>
+          </div>
+          <form onSubmit={createNewMission} className="flex flex-wrap gap-2">
+            <input
+              required
+              value={newMissionGoal}
+              onChange={(e) => setNewMissionGoal(e.target.value)}
+              placeholder="Launch a multi-step mission goal..."
+              className="h-9 min-w-0 flex-1 rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-3 text-xs text-white"
+            />
+            <button
+              type="submit"
+              className="h-9 rounded-lg bg-[#c6f879] px-4 text-xs font-extrabold text-[#0b140a]"
+            >
+              Launch Mission
+            </button>
+          </form>
+          {missionFeedback && (
+            <div className="rounded-lg border border-[#324635] bg-[#121d14] px-3 py-2 text-xs text-[#c6f879]">
+              {missionFeedback}
+            </div>
+          )}
+          <div className="space-y-3">
+            {missions.length === 0 ? (
+              <p className="text-xs text-[#7c9280]">No missions launched yet.</p>
+            ) : (
+              missions.map((m) => (
+                <div
+                  key={m.id}
+                  className="rounded-lg border border-[#223025] bg-[#0c120d] p-4 space-y-2 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-bold text-white">{m.title}</div>
+                      <div className="font-mono-label text-[10px] text-[#c6f879]">
+                        status: {m.status} · progress: {m.progress}%
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {(m.status === "draft" || m.status === "paused" || m.status === "awaiting_approval") && (
+                        <button
+                          type="button"
+                          onClick={() => controlMission(m.id, "resume")}
+                          className="rounded border border-[#c6f879]/50 px-2.5 py-1 text-[10px] font-bold text-[#c6f879]"
+                        >
+                          Run / Resume
+                        </button>
+                      )}
+                      {m.status === "running" && (
+                        <button
+                          type="button"
+                          onClick={() => controlMission(m.id, "pause")}
+                          className="rounded border border-[#2f4232] px-2.5 py-1 text-[10px] text-[#dbe9d9]"
+                        >
+                          Pause
+                        </button>
+                      )}
+                      {m.status !== "completed" && m.status !== "cancelled" && (
+                        <button
+                          type="button"
+                          onClick={() => controlMission(m.id, "cancel")}
+                          className="rounded border border-rose-500/40 px-2.5 py-1 text-[10px] text-rose-200"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {m.steps.map((s) => (
+                      <span
+                        key={s.id}
+                        className="rounded border border-[#263629] bg-[#101812] px-2 py-0.5 text-[10px] text-[#9eb6a0]"
+                      >
+                        {s.stepOrder}. {s.title} [{s.status}]
+                      </span>
+                    ))}
                   </div>
                 </div>
               ))

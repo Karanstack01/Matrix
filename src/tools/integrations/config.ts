@@ -577,7 +577,9 @@ export async function toggleWorkspaceIntegrationConfig(
       provider: service,
       status: enabled ? "connected" : "disabled",
       scopes: service === "web_search" ? "web_search:read" : "maps:geocode",
-      metadataJson: JSON.stringify({ provider: service === "web_search" ? "tavily" : "nominatim" }),
+      metadataJson: JSON.stringify({
+        provider: service === "web_search" ? "tavily" : "nominatim",
+      }),
       lastSyncedAt: new Date(),
     },
     update: {

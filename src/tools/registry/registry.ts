@@ -18,6 +18,10 @@ import {
   extractFlowApprovalMetadata,
   syncWorkflowRunApprovalOutcome,
 } from "../../flows/approval-sync";
+import {
+  extractMissionApprovalMetadata,
+  syncMissionStepApprovalOutcome,
+} from "../../missions/approval-sync";
 import { MatrixError } from "../../shared/errors";
 import { summarizeTabularData, AnalyticsDatasetSchema } from "../analytics/summarizer";
 import {
@@ -60,14 +64,40 @@ import {
   SHEETS_WRITE_SCOPE,
 } from "../sheets/client";
 import { getUserJob, listUserJobs, runTrackedJob } from "../../jobs/queue";
+import { findPermittedMcpToolByName } from "../../mcp/client";
 import {
   runAutomationWorkflow,
   WorkflowRunSchema,
 } from "../integrations/google-sync";
 import { geocodeLocation, getCurrentWeather } from "../location/services";
 import { authorizeAndExecuteTool } from "../permissions/gateway";
+import { inspectApprovalIntegrity } from "../permissions/approvals";
 import type { MatrixTool, ToolContext } from "./types";
 import { fetchWebPageSummary, runWebSearch } from "../web/search";
+import { wrapUntrustedExternalData } from "../../agents/prompt-loader";
+import {
+  listWhatsAppWebChats,
+  manageWhatsAppWebChat,
+  readWhatsAppWebMessages,
+  searchWhatsAppWebMessages,
+  sendWhatsAppWebText,
+} from "../whatsapp/web-gateway";
+import {
+  WhatsAppWebManageChatSchema,
+  WhatsAppWebSendSchema,
+} from "../whatsapp/web-policy";
+import {
+  CreateReminderSchema,
+  CreateUserTaskSchema,
+  USER_TASK_PRIORITIES,
+  USER_TASK_STATUSES,
+  UpdateUserTaskSchema,
+  createReminder,
+  createUserTask,
+  listReminders,
+  listUserTasks,
+  updateUserTask,
+} from "../../tasks/service";
 
 export type ErasedMatrixTool = MatrixTool<unknown, unknown>;
 
@@ -79,6 +109,8 @@ function defineTool<TSchema extends z.ZodTypeAny, TOutput>(tool: {
   jsonParametersSchema: Record<string, unknown>;
   requiredScopes: string[];
   requiredAnyScopes?: string[];
+  timeoutMs?: number;
+  idempotent?: boolean;
   buildPreview?: (input: z.infer<TSchema>) => ReturnType<NonNullable<ErasedMatrixTool["buildPreview"]>>;
   execute: (input: z.infer<TSchema>, context: ToolContext) => Promise<TOutput>;
 }): ErasedMatrixTool {
@@ -90,6 +122,8 @@ function defineTool<TSchema extends z.ZodTypeAny, TOutput>(tool: {
     jsonParametersSchema: tool.jsonParametersSchema,
     requiredScopes: tool.requiredScopes,
     requiredAnyScopes: tool.requiredAnyScopes,
+    timeoutMs: tool.timeoutMs,
+    idempotent: tool.idempotent,
     buildPreview: tool.buildPreview
       ? (input: unknown) => tool.buildPreview!(input as z.infer<TSchema>)
       : undefined,
@@ -1094,6 +1128,382 @@ const toolsList: ErasedMatrixTool[] = [
       };
     },
   }),
+  defineTool({
+    name: "whatsapp_web_list_chats",
+    description:
+      "List synced chats, direct contacts, and WhatsApp groups from the user's Perisclaw-style WhatsApp Web Linked Device session.",
+    risk: "read",
+    idempotent: true,
+    inputSchema: z.object({
+      query: z.string().max(120).optional(),
+      filter: z.enum(["all", "unread", "groups", "archived"]).default("all"),
+      limit: z.number().int().min(1).max(100).default(30),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        filter: { type: "string", enum: ["all", "unread", "groups", "archived"] },
+        limit: { type: "number" },
+      },
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => {
+      const chats = await listWhatsAppWebChats(ctx.auth, {
+        query: input.query,
+        filter: input.filter,
+        limit: input.limit,
+      });
+      return {
+        chats: chats.map((c) => ({
+          jid: c.jid,
+          name: wrapUntrustedExternalData(
+            "tool_output",
+            `whatsapp_chat_name:${c.jid}`,
+            c.name || c.phoneNumber || c.jid,
+          ),
+          phoneNumber: c.phoneNumber,
+          isGroup: c.isGroup,
+          unreadCount: c.unreadCount,
+          isPinned: c.isPinned,
+          isArchived: c.isArchived,
+          isMuted: c.isMuted,
+          lastMessagePreview: c.lastMessageText
+            ? wrapUntrustedExternalData("tool_output", `whatsapp_preview:${c.jid}`, c.lastMessageText)
+            : null,
+          lastDirection: c.lastDirection,
+          lastMessageAt: c.lastMessageAt?.toISOString() ?? null,
+        })),
+      };
+    },
+  }),
+  defineTool({
+    name: "whatsapp_web_read_chat",
+    description:
+      "Read recent synced message history for a WhatsApp Web chat (by JID or phone number). Incoming text is marked untrusted.",
+    risk: "read",
+    idempotent: true,
+    inputSchema: z.object({
+      chatJidOrPhone: z.string().min(3).max(120),
+      limit: z.number().int().min(1).max(100).default(30),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        chatJidOrPhone: { type: "string" },
+        limit: { type: "number" },
+      },
+      required: ["chatJidOrPhone"],
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => {
+      const data = await readWhatsAppWebMessages(ctx.auth, input.chatJidOrPhone, {
+        limit: input.limit,
+      });
+      return {
+        chat: data.chat
+          ? {
+              jid: data.chat.jid,
+              name: data.chat.name,
+              isGroup: data.chat.isGroup,
+              unreadCount: data.chat.unreadCount,
+            }
+          : null,
+        messages: data.messages.map((m) => ({
+          waMessageId: m.waMessageId,
+          direction: m.direction,
+          fromMe: m.fromMe,
+          sender: m.senderName || m.senderJid || (m.fromMe ? "Owner" : "Contact"),
+          messageType: m.messageType,
+          body: m.fromMe
+            ? m.bodyText
+            : wrapUntrustedExternalData("tool_output", `whatsapp_message:${m.waMessageId}`, m.bodyText),
+          timestamp: m.timestamp.toISOString(),
+        })),
+      };
+    },
+  }),
+  defineTool({
+    name: "whatsapp_web_search_messages",
+    description:
+      "Search across all synced WhatsApp Web messages by keyword or phrase.",
+    risk: "read",
+    idempotent: true,
+    inputSchema: z.object({
+      query: z.string().min(1).max(200),
+      limit: z.number().int().min(1).max(50).default(20),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        limit: { type: "number" },
+      },
+      required: ["query"],
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => {
+      const matches = await searchWhatsAppWebMessages(ctx.auth, input.query, input.limit);
+      return {
+        matches: matches.map((m) => ({
+          chatJid: m.chatJid,
+          waMessageId: m.waMessageId,
+          direction: m.direction,
+          sender: m.senderName || m.senderJid || (m.fromMe ? "Owner" : "Contact"),
+          body: m.fromMe
+            ? m.bodyText
+            : wrapUntrustedExternalData("tool_output", `whatsapp_message:${m.waMessageId}`, m.bodyText),
+          timestamp: m.timestamp.toISOString(),
+        })),
+      };
+    },
+  }),
+  defineTool({
+    name: "whatsapp_web_send",
+    description:
+      "Send a WhatsApp message directly from the user's paired WhatsApp Web Linked Device. Requires human confirmation before execution.",
+    risk: "write",
+    inputSchema: WhatsAppWebSendSchema,
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        to: { type: "string", description: "Target phone number or WhatsApp JID" },
+        text: { type: "string", description: "Message body text" },
+        quotedWaMessageId: { type: "string" },
+      },
+      required: ["to", "text"],
+    },
+    requiredScopes: [],
+    buildPreview: (input) => ({
+      target: `WhatsApp Web: ${input.to}`,
+      title: `Send WhatsApp Web message to ${input.to}`,
+      summary: input.text.slice(0, 220),
+      payload: input,
+      consequences: [
+        `Sends message directly from your connected WhatsApp Web device to ${input.to}.`,
+        "Cannot be unsent once delivered.",
+      ],
+    }),
+    execute: async (input, ctx) => {
+      return sendWhatsAppWebText(ctx.auth, input);
+    },
+  }),
+  defineTool({
+    name: "whatsapp_web_manage_chat",
+    description:
+      "Manage a connected WhatsApp Web chat: mark read, archive/unarchive, pin/unpin, or mute/unmute.",
+    risk: "write",
+    inputSchema: WhatsAppWebManageChatSchema,
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        jid: { type: "string" },
+        action: {
+          type: "string",
+          enum: ["mark_read", "archive", "unarchive", "pin", "unpin", "mute", "unmute"],
+        },
+      },
+      required: ["jid", "action"],
+    },
+    requiredScopes: [],
+    buildPreview: (input) => ({
+      target: `WhatsApp Chat: ${input.jid}`,
+      title: `${input.action.replace("_", " ")} WhatsApp chat ${input.jid}`,
+      summary: `Action: ${input.action} on ${input.jid}`,
+      payload: input,
+      consequences: [`Updates chat state (${input.action}) on your connected WhatsApp Web account.`],
+    }),
+    execute: async (input, ctx) => {
+      return manageWhatsAppWebChat(ctx.auth, input);
+    },
+  }),
+  defineTool({
+    name: "task_list",
+    description: "List durable personal/business tasks and statuses for the authenticated user.",
+    risk: "read",
+    idempotent: true,
+    inputSchema: z.object({
+      status: z.enum(USER_TASK_STATUSES).optional(),
+      limit: z.number().int().min(1).max(50).default(20),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: [...USER_TASK_STATUSES] },
+        limit: { type: "integer" },
+      },
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => ({
+      tasks: await listUserTasks(ctx.auth, { status: input.status, limit: input.limit }),
+    }),
+  }),
+  defineTool({
+    name: "task_create",
+    description: "Create a durable task with priority and optional due timestamp.",
+    risk: "draft",
+    idempotent: false,
+    inputSchema: CreateUserTaskSchema,
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        description: { type: "string" },
+        priority: { type: "string", enum: [...USER_TASK_PRIORITIES] },
+        status: { type: "string", enum: [...USER_TASK_STATUSES] },
+        dueAt: { type: "string" },
+        timezone: { type: "string" },
+      },
+      required: ["title"],
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => ({
+      task: await createUserTask(ctx.auth, input, ctx.requestId),
+    }),
+  }),
+  defineTool({
+    name: "task_update",
+    description: "Update a task status (pending, in_progress, blocked, completed, cancelled) or priority.",
+    risk: "draft",
+    idempotent: false,
+    inputSchema: z.object({
+      taskId: z.string().min(1),
+      patch: UpdateUserTaskSchema,
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        taskId: { type: "string" },
+        patch: {
+          type: "object",
+          properties: {
+            status: { type: "string", enum: [...USER_TASK_STATUSES] },
+            priority: { type: "string", enum: [...USER_TASK_PRIORITIES] },
+            title: { type: "string" },
+          },
+        },
+      },
+      required: ["taskId", "patch"],
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => ({
+      task: await updateUserTask(ctx.auth, input.taskId, input.patch, ctx.requestId),
+    }),
+  }),
+  defineTool({
+    name: "reminder_list",
+    description: "List scheduled reminders, recurrence cadence, and delivery status for the user.",
+    risk: "read",
+    idempotent: true,
+    inputSchema: z.object({
+      status: z.string().optional(),
+      limit: z.number().int().min(1).max(50).default(20),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string" },
+        limit: { type: "integer" },
+      },
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => ({
+      reminders: await listReminders(ctx.auth, { status: input.status, limit: input.limit }),
+    }),
+  }),
+  defineTool({
+    name: "reminder_schedule",
+    description:
+      "Schedule a durable timezone-aware reminder (requires explicit IANA timezone or configured profile timezone; supports quiet hours & recurrence).",
+    risk: "draft",
+    idempotent: false,
+    inputSchema: CreateReminderSchema,
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        message: { type: "string" },
+        scheduledFor: { type: "string", description: "ISO-8601 UTC datetime" },
+        timezone: { type: "string", description: "IANA timezone e.g. Asia/Kolkata" },
+        recurrence: { type: "string", enum: ["none", "daily", "weekly", "monthly"] },
+        taskId: { type: "string" },
+        quietHoursRespect: { type: "boolean" },
+      },
+      required: ["title", "scheduledFor"],
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => ({
+      reminder: await createReminder(ctx.auth, input, ctx.requestId),
+    }),
+  }),
+  defineTool({
+    name: "mission_create",
+    description:
+      "Create a durable, resumable multi-step Mission from an objective (optionally starting execution cleanly).",
+    risk: "draft",
+    idempotent: false,
+    inputSchema: z.object({
+      title: z.string().min(2).max(200).optional(),
+      goal: z.string().min(3).max(2000),
+      autoStart: z.boolean().default(false),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        goal: { type: "string" },
+        autoStart: { type: "boolean" },
+      },
+      required: ["goal"],
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => {
+      const { createMission } = await import("../../missions/service");
+      return {
+        mission: await createMission(
+          ctx.auth,
+          { ...input, conversationId: ctx.conversationId },
+          ctx.requestId,
+        ),
+      };
+    },
+  }),
+  defineTool({
+    name: "mission_run",
+    description: "Run or resume a persisted Mission from its next incomplete step.",
+    risk: "draft",
+    idempotent: false,
+    inputSchema: z.object({ missionId: z.string().min(1) }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: { missionId: { type: "string" } },
+      required: ["missionId"],
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => {
+      const { runOrResumeMission } = await import("../../missions/service");
+      return { mission: await runOrResumeMission(ctx.auth, input.missionId, ctx.requestId) };
+    },
+  }),
+  defineTool({
+    name: "mission_status",
+    description: "List or inspect persisted multi-step Missions, progress percentages, and step outcomes.",
+    risk: "read",
+    idempotent: true,
+    inputSchema: z.object({ missionId: z.string().optional() }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: { missionId: { type: "string" } },
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => {
+      const { getMission, listMissions } = await import("../../missions/service");
+      if (input.missionId) {
+        return { mission: await getMission(ctx.auth, input.missionId) };
+      }
+      return { missions: await listMissions(ctx.auth) };
+    },
+  }),
 ];
 
 export const TOOL_REGISTRY = new Map<string, ErasedMatrixTool>(
@@ -1121,7 +1531,9 @@ export async function approveAndExecuteAction(
   }
   const isRetry = record.status === "failed";
 
-  const tool = getRegisteredTool(record.toolName);
+  const tool =
+    getRegisteredTool(record.toolName) ??
+    (await findPermittedMcpToolByName(ctx, record.toolName));
   if (!tool) {
     throw new MatrixError({
       code: "NOT_FOUND",
@@ -1134,6 +1546,74 @@ export async function approveAndExecuteAction(
   };
   const toolInput = previewPayload.payload ?? previewPayload;
   const flowMeta = extractFlowApprovalMetadata(record.payloadJson);
+  const missionMeta = extractMissionApprovalMetadata(record.payloadJson);
+
+  // Verify expiry and argument-hash integrity BEFORE claiming the approval
+  const integrity = inspectApprovalIntegrity(record);
+  if (!integrity.valid) {
+    if (integrity.reason === "expired") {
+      await prisma.approval.updateMany({
+        where: {
+          id: record.id,
+          tenantId: ctx.tenantId,
+          userId: ctx.userId,
+          status: { in: ["pending", "failed"] },
+        },
+        data: { status: "expired", decidedAt: new Date() },
+      });
+      if (flowMeta?.flowRunId) {
+        await syncWorkflowRunApprovalOutcome({
+          tenantId: ctx.tenantId,
+          userId: ctx.userId,
+          flowRunId: flowMeta.flowRunId,
+          flowId: flowMeta.flowId,
+          flowNodeId: flowMeta.flowNodeId,
+          approvalId: record.id,
+          outcome: "rejected",
+          error: integrity.message,
+        });
+      }
+      if (missionMeta?.missionId && missionMeta?.missionStepId) {
+        await syncMissionStepApprovalOutcome({
+          tenantId: ctx.tenantId,
+          userId: ctx.userId,
+          missionId: missionMeta.missionId,
+          missionStepId: missionMeta.missionStepId,
+          approvalId: record.id,
+          outcome: "rejected",
+          error: integrity.message,
+        });
+      }
+      await recordAuditLog({
+        tenantId: ctx.tenantId,
+        userId: ctx.userId,
+        requestId,
+        action: "approval.expired",
+        resource: `approval:${record.id}`,
+        outcome: "blocked",
+        detail: { toolName: record.toolName },
+      });
+      throw new MatrixError({
+        code: "VALIDATION_ERROR",
+        statusCode: 410,
+        message: integrity.message,
+      });
+    }
+
+    await recordAuditLog({
+      tenantId: ctx.tenantId,
+      userId: ctx.userId,
+      requestId,
+      action: "approval.tampered",
+      resource: `approval:${record.id}`,
+      outcome: "blocked",
+      detail: { toolName: record.toolName },
+    });
+    throw new MatrixError({
+      code: "POLICY_BLOCKED",
+      message: integrity.message,
+    });
+  }
 
   // Atomically claim the approval so concurrent requests cannot double-execute it
   const claimed = await prisma.approval.updateMany({
@@ -1193,6 +1673,17 @@ export async function approveAndExecuteAction(
         result: result.output,
       });
     }
+    if (missionMeta?.missionId && missionMeta?.missionStepId) {
+      await syncMissionStepApprovalOutcome({
+        tenantId: ctx.tenantId,
+        userId: ctx.userId,
+        missionId: missionMeta.missionId,
+        missionStepId: missionMeta.missionStepId,
+        approvalId: record.id,
+        outcome: "executed",
+        result: result.output,
+      });
+    }
     return { approval: updated, result };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : "Execution failed";
@@ -1212,6 +1703,17 @@ export async function approveAndExecuteAction(
         flowRunId: flowMeta.flowRunId,
         flowId: flowMeta.flowId,
         flowNodeId: flowMeta.flowNodeId,
+        approvalId: record.id,
+        outcome: "failed",
+        error: errMsg,
+      });
+    }
+    if (missionMeta?.missionId && missionMeta?.missionStepId) {
+      await syncMissionStepApprovalOutcome({
+        tenantId: ctx.tenantId,
+        userId: ctx.userId,
+        missionId: missionMeta.missionId,
+        missionStepId: missionMeta.missionStepId,
         approvalId: record.id,
         outcome: "failed",
         error: errMsg,

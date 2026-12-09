@@ -1082,3 +1082,133 @@ html[data-theme="light"] .matrix-workspace-root .text-indigo-300 { color: #4338c
 html[data-theme="light"] .matrix-workspace-root .text-emerald-300 { color: #047857 !important; }
 html[data-theme="light"] .matrix-workspace-root .text-teal-300 { color: #0f766e !important; }
 html[data-theme="light"] .matrix-workspace-root .text-yellow-300 { color: #a16207 !important; }
+
+/* ============================================================================
+   WhatsApp Web Authentic Desktop UI (Light & Dark Adaptive)
+   ============================================================================ */
+.wa-shell {
+  --wa-bg: #111b21;
+  --wa-bar: #202c33;
+  --wa-hover: #202c33;
+  --wa-active: #2a3942;
+  --wa-border: rgba(134, 150, 160, 0.16);
+  --wa-ink: #e9edef;
+  --wa-muted: #8696a0;
+  --wa-input: #2a3942;
+  --wa-accent: #00a884;
+  --wa-badge-text: #111b21;
+  --wa-wallpaper: #0b141a;
+  --wa-pattern: rgba(233, 237, 239, 0.035);
+  --wa-bubble-out: #005c4b;
+  --wa-bubble-in: #202c33;
+  --wa-bubble-ink: #e9edef;
+  --wa-bubble-meta: rgba(233, 237, 239, 0.62);
+  --wa-quote-bg: rgba(0, 0, 0, 0.22);
+  background-color: var(--wa-bg);
+  color: var(--wa-ink);
+}
+
+html[data-theme="light"] .wa-shell {
+  --wa-bg: #ffffff;
+  --wa-bar: #f0f2f5;
+  --wa-hover: #f5f6f6;
+  --wa-active: #ebebeb;
+  --wa-border: rgba(17, 27, 33, 0.09);
+  --wa-ink: #111b21;
+  --wa-muted: #54656f;
+  --wa-input: #ffffff;
+  --wa-accent: #00a884;
+  --wa-badge-text: #ffffff;
+  --wa-wallpaper: #efeae2;
+  --wa-pattern: rgba(11, 20, 26, 0.045);
+  --wa-bubble-out: #d9fdd3;
+  --wa-bubble-in: #ffffff;
+  --wa-bubble-ink: #111b21;
+  --wa-bubble-meta: #667781;
+  --wa-quote-bg: rgba(11, 20, 26, 0.05);
+}
+
+.wa-topbar {
+  background-color: var(--wa-bar);
+  border-color: var(--wa-border);
+  color: var(--wa-ink);
+}
+
+.wa-sidebar {
+  background-color: var(--wa-bg);
+  border-color: var(--wa-border);
+}
+
+.wa-search-input {
+  background-color: var(--wa-bar);
+  color: var(--wa-ink);
+  border: 1px solid var(--wa-border);
+}
+
+.wa-search-input::placeholder {
+  color: var(--wa-muted);
+}
+
+.wa-chat-row {
+  border-bottom: 1px solid var(--wa-border);
+  color: var(--wa-ink);
+}
+
+.wa-chat-row:hover {
+  background-color: var(--wa-hover);
+}
+
+.wa-chat-row-active {
+  background-color: var(--wa-active) !important;
+}
+
+.wa-wallpaper {
+  background-color: var(--wa-wallpaper);
+  background-image:
+    radial-gradient(var(--wa-pattern) 1.3px, transparent 1.3px),
+    radial-gradient(var(--wa-pattern) 1.3px, transparent 1.3px),
+    linear-gradient(135deg, transparent 48%, rgba(0, 168, 132, 0.015) 50%, transparent 52%);
+  background-size: 26px 26px, 26px 26px, 52px 52px;
+  background-position: 0 0, 13px 13px, 0 0;
+}
+
+.wa-tick-read {
+  color: #53bdeb;
+}
+
+.wa-unread-pill {
+  background-color: #25d366;
+  color: #111b21;
+}
+
+html[data-theme="light"] .wa-unread-pill {
+  background-color: #25d366;
+  color: #ffffff;
+}
+
+.wa-bubble-out {
+  background-color: var(--wa-bubble-out);
+  color: var(--wa-bubble-ink);
+  box-shadow: 0 1px 1px rgba(11, 20, 26, 0.14);
+}
+
+.wa-bubble-in {
+  background-color: var(--wa-bubble-in);
+  color: var(--wa-bubble-ink);
+  box-shadow: 0 1px 1px rgba(11, 20, 26, 0.14);
+}
+
+.wa-composer {
+  background-color: var(--wa-bar);
+  border-color: var(--wa-border);
+}
+
+.wa-composer-input {
+  background-color: var(--wa-input);
+  color: var(--wa-ink);
+  border: 1px solid var(--wa-border);
+}
+
+.wa-composer-input::placeholder {
+  color: var(--wa-muted);
+}

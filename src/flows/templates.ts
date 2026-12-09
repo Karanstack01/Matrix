@@ -308,6 +308,77 @@ export const FLOW_TEMPLATES: FlowTemplateDefinition[] = [
       { id: "ew_false", source: "node_cond_1", sourceHandle: "false", target: "node_sheet_log", targetHandle: "default", label: "Standard" },
     ],
   },
+  {
+    id: "form-doc-whatsapp",
+    name: "Form → PDF Document → WhatsApp Web Notification",
+    category: "WhatsApp & Document Automation",
+    badge: "WHATSAPP",
+    description:
+      "Captures customer Name & WhatsApp Mobile via hosted Form, generates a signed downloadable PDF proposal/receipt, and sends or queues a WhatsApp Web message via your paired Linked Device.",
+    viewport: { zoom: 1, panX: 0, panY: 0, edgeStyle: "step", viewMode: "standard" },
+    nodes: [
+      {
+        id: "node_wa_form_1",
+        type: "trigger_form",
+        label: "Customer Inquiry & WhatsApp Form",
+        subtitle: "Collects name, phone & quote request",
+        position: { x: 50, y: 150 },
+        config: {
+          formTitle: "Request Instant Proposal on WhatsApp",
+          formDescription:
+            "Enter your mobile number to receive a structured PDF summary directly on WhatsApp.",
+          submitLabel: "Generate & Send",
+          fields: [
+            { key: "name", label: "Full Name", type: "text", required: true, placeholder: "Aarav Sharma" },
+            { key: "phone", label: "WhatsApp Mobile", type: "tel", required: true, placeholder: "9876543210" },
+            { key: "company", label: "Company Name", type: "text", required: false, placeholder: "Apex Textiles" },
+            { key: "details", label: "Request Summary", type: "textarea", required: true, placeholder: "Need monthly supply quote & delivery terms" },
+          ],
+          samplePayload: {
+            name: "Aarav Sharma",
+            phone: "9876543210",
+            company: "Apex Textiles",
+            details: "Automated quote & dispatch SOP pack",
+          },
+        },
+      },
+      {
+        id: "node_wa_doc_1",
+        type: "action_document",
+        label: "Generate PDF Proposal",
+        subtitle: "Creates signed downloadable PDF",
+        position: { x: 400, y: 150 },
+        config: {
+          docType: "project_proposal",
+          docOutputFormat: "pdf",
+          docGenerationMode: "structured_template",
+          saveToFiles: true,
+          titleTemplate: "Proposal — {{trigger.company}}",
+          objectiveTemplate: "Prepared for {{trigger.name}}: {{trigger.details}}",
+        },
+      },
+      {
+        id: "node_wa_send_1",
+        type: "action_whatsapp",
+        label: "Send via WhatsApp Web",
+        subtitle: "Paired Linked Device + PDF link",
+        position: { x: 750, y: 150 },
+        config: {
+          waMode: "document",
+          waDeliveryMode: "approval_queue",
+          waAllowUnattendedSend: false,
+          waRecipientTemplate: "{{trigger.phone}}",
+          waTextTemplate: "Hi {{trigger.name}}, your {{doc.title}} PDF is ready.",
+          waFileUrlTemplate: "{{doc.publicDownloadUrl}}",
+          waFilenameTemplate: "{{doc.filename}}",
+        },
+      },
+    ],
+    edges: [
+      { id: "ew_doc_1", source: "node_wa_form_1", sourceHandle: "default", target: "node_wa_doc_1", targetHandle: "default" },
+      { id: "ew_doc_2", source: "node_wa_doc_1", sourceHandle: "default", target: "node_wa_send_1", targetHandle: "default" },
+    ],
+  },
 ];
 
 export function getFlowTemplate(templateId?: string): FlowTemplateDefinition | undefined {

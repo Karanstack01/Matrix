@@ -4,11 +4,13 @@ export const FLOW_NODE_TYPES = [
   "trigger_form",
   "trigger_webhook",
   "trigger_manual",
+  "trigger_schedule",
   "action_google_sheet",
   "ai_agent",
   "logic_condition",
   "logic_delay",
   "action_email",
+  "action_whatsapp",
   "action_document",
   "action_http",
   "note",
@@ -71,6 +73,11 @@ export const FlowNodeConfigSchema = z.object({
   // Manual / Webhook sample
   samplePayload: z.record(z.string(), z.unknown()).optional(),
 
+  // Scheduled Cron trigger
+  cronExpression: z.string().max(80).optional(),
+  scheduleTimezone: z.string().max(80).optional(),
+  scheduleEnabled: z.boolean().optional(),
+
   // Google Sheet node
   sheetMode: z.enum(["matrix_sheet", "google_sheets", "both"]).optional(),
   sheetOperation: z.enum(["append_row", "read_rows"]).optional(),
@@ -108,6 +115,15 @@ export const FlowNodeConfigSchema = z.object({
   toTemplate: z.string().max(400).optional(),
   subjectTemplate: z.string().max(400).optional(),
   bodyTemplate: z.string().max(10000).optional(),
+
+  // WhatsApp Web Linked Device node (Perisclaw Architecture)
+  waMode: z.enum(["text", "document"]).optional(),
+  waDeliveryMode: z.enum(["approval_queue", "auto_send"]).optional(),
+  waAllowUnattendedSend: z.boolean().optional(),
+  waRecipientTemplate: z.string().max(200).optional(),
+  waTextTemplate: z.string().max(4000).optional(),
+  waFileUrlTemplate: z.string().max(1000).optional(),
+  waFilenameTemplate: z.string().max(160).optional(),
 
   // Document node
   docType: z.string().max(80).optional(),

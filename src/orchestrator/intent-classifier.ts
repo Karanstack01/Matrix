@@ -136,6 +136,13 @@ export function classifyIntentDeterministically(
   const hasEmailRef = /@(?:email|gmail|mail)\b/i.test(lower);
   const hasCalendarRef = /@(?:calendar|meetings?|schedule|events?)\b/i.test(lower);
   const hasDriveRef = /@(?:drive|gdrive|docs?|sheets?)\b/i.test(lower);
+  const hasWhatsAppRef = /@(?:whatsapp|wa)\b/i.test(lower);
+
+  const hasWhatsAppIntent =
+    hasWhatsAppRef ||
+    /\b(whatsapp|wa chats?|whatsapp chats?|whatsapp messages?|whatsapp groups?|unread whatsapp|reply on whatsapp|send (?:a )?(?:whatsapp|wa)|archive .* whatsapp|pin .* whatsapp)\b/i.test(
+      lower,
+    );
 
   const hasEmailIntent =
     hasEmailRef ||
@@ -153,8 +160,29 @@ export function classifyIntentDeterministically(
       lower,
     );
 
-  if (hasEmailIntent || hasCalendarIntent || hasDriveIntent) {
+  if (hasEmailIntent || hasCalendarIntent || hasDriveIntent || hasWhatsAppIntent) {
     freshness = "live";
+    if (hasWhatsAppIntent) {
+      if (!hasEmailIntent && !hasCalendarIntent) {
+        taskType = "customer_support";
+        specialistAgent = options?.explicitAgent ?? "operations";
+      }
+      if (/\b(send|reply|message|text)\b/i.test(lower) && !/\b(unread|read|check|list|search|show|find)\b/i.test(lower)) {
+        tools.add("whatsapp_web_list_chats");
+        tools.add("whatsapp_web_send");
+        risk = "high";
+      } else if (/\b(archive|unarchive|pin|unpin|mute|unmute|mark read|mark as read)\b/i.test(lower)) {
+        tools.add("whatsapp_web_list_chats");
+        tools.add("whatsapp_web_manage_chat");
+        risk = "medium";
+      } else if (/\bsearch\b/i.test(lower)) {
+        tools.add("whatsapp_web_search_messages");
+        tools.add("whatsapp_web_list_chats");
+      } else {
+        tools.add("whatsapp_web_list_chats");
+        tools.add("whatsapp_web_read_chat");
+      }
+    }
     if (hasEmailIntent) {
       taskType = "email";
       specialistAgent = options?.explicitAgent ?? "email";
@@ -221,7 +249,11 @@ export function classifyIntentDeterministically(
     specialistAgent = options?.explicitAgent ?? "research";
     freshness = "live";
     tools.add("weather_current");
-  } else if (/\b(competitors?|market research|research\b|news|current\s+(?:\w+\s+)?pricing|latest|policy changes?|compare .* software|near me|coworking|restaurants?)\b/i.test(lower)) {
+  } else if (
+    /\b(competitors?|market research|research\b|news|current\s+(?:\w+\s+)?pricing|latest|policy changes?|compare .* software|near me|coworking|restaurants?|search\s+(?:the\s+web|online|google|for|about|on)\b|look\s+up\b|google\s+[a-z0-9]|find\s+(?:out|info|details)\s+(?:about|on)|search\s+[a-z0-9]{2,})\b/i.test(
+      lower,
+    )
+  ) {
     taskType = "research";
     specialistAgent = options?.explicitAgent ?? "research";
     freshness = "live";
@@ -231,6 +263,20 @@ export function classifyIntentDeterministically(
     }
     if (/\bcompetitors?|intelligence\b/i.test(lower)) {
       isSeparableMultiAgent = true;
+    }
+  } else if (/\b(remind me|set (?:a )?reminder|my reminders?|pending tasks?|list tasks?|add (?:a )?task|create (?:a )?task)\b/i.test(lower)) {
+    taskType = "planning";
+    specialistAgent = options?.explicitAgent ?? "operations";
+    freshness = "live";
+    if (/\bremind/i.test(lower)) {
+      tools.add("reminder_list");
+      tools.add("reminder_schedule");
+    } else if (/\b(add|create|new)\b/i.test(lower)) {
+      tools.add("task_list");
+      tools.add("task_create");
+    } else {
+      tools.add("task_list");
+      tools.add("reminder_list");
     }
   } else if (/\b(cash flow|cashflow|gross margin|net profit|break[- ]?even|working capital|dso|dpo|receivable|payable|financial)\b/i.test(lower)) {
     taskType = "finance";

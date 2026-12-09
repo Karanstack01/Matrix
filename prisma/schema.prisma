@@ -16,6 +16,8 @@ model User {
   language     String   @default("en") // en | hinglish
   memoryEnabled Boolean @default(true)
   retentionDays Int     @default(90)
+  timezone      String?
+  quietHoursJson String?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
@@ -43,6 +45,15 @@ model User {
   workflowFlows        WorkflowFlow[]
   workflowRuns         WorkflowRun[]
   workflowSheetRows    WorkflowSheetRow[]
+  mcpServers           McpServer[]
+  userTasks            UserTask[]
+  reminders            Reminder[]
+  missions             Mission[]
+  missionSteps         MissionStep[]
+  whatsappWebSessions  WhatsAppWebSession[]
+  whatsappWebAuthKeys  WhatsAppWebAuthKey[]
+  whatsappChats        WhatsAppChat[]
+  whatsappMessages     WhatsAppMessage[]
 }
 
 model Tenant {
@@ -77,6 +88,15 @@ model Tenant {
   workflowFlows        WorkflowFlow[]
   workflowRuns         WorkflowRun[]
   workflowSheetRows    WorkflowSheetRow[]
+  mcpServers           McpServer[]
+  userTasks            UserTask[]
+  reminders            Reminder[]
+  missions             Mission[]
+  missionSteps         MissionStep[]
+  whatsappWebSessions  WhatsAppWebSession[]
+  whatsappWebAuthKeys  WhatsAppWebAuthKey[]
+  whatsappChats        WhatsAppChat[]
+  whatsappMessages     WhatsAppMessage[]
 }
 
 model Membership {
@@ -220,25 +240,27 @@ model FileChunk {
 }
 
 model Memory {
-  id         String   @id @default(cuid())
+  id         String    @id @default(cuid())
   tenantId   String
   userId     String
   projectId  String?
-  memoryType String // preference | project | task_state | fact
+  memoryType String // preference | project | task_state | fact | relationship
   key        String
   value      String
-  source     String   @default("user_explicit") // user_explicit | conversation_inferred | document
-  confidence Float    @default(1.0)
-  confirmed  Boolean  @default(true)
-  enabled    Boolean  @default(true)
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  source     String    @default("user_explicit") // user_explicit | conversation_inferred | document
+  confidence Float     @default(1.0)
+  confirmed  Boolean   @default(true)
+  enabled    Boolean   @default(true)
+  expiresAt  DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
 
   tenant  Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   project Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
 
   @@index([tenantId, userId, enabled])
+  @@index([tenantId, userId, expiresAt])
 }
 
 model ModelProvider {
@@ -395,12 +417,14 @@ model Approval {
   conversationId String?
   toolName       String
   risk           String // write | destructive
-  status         String   @default("pending") // pending | approved | rejected | executed | failed
+  status         String   @default("pending") // pending | approved | rejected | executed | failed | expired
   previewTitle   String
   previewSummary String
   payloadJson    String
+  payloadSha256  String?
   idempotencyKey String   @unique
   resultJson     String?
+  expiresAt      DateTime?
   decidedAt      DateTime?
   createdAt      DateTime @default(now())
 
@@ -550,6 +574,11 @@ model WorkflowFlow {
   nodesJson            String
   edgesJson            String
   viewportJson         String?
+  scheduleEnabled      Boolean   @default(false)
+  scheduleCron         String?
+  scheduleTimezone     String?
+  nextScheduledRunAt   DateTime?
+  scheduleLockKey      String?
   lastRunAt            DateTime?
   lastRunStatus        String?
   createdAt            DateTime  @default(now())
@@ -562,6 +591,7 @@ model WorkflowFlow {
 
   @@index([tenantId, userId, updatedAt])
   @@index([tenantId, userId, status])
+  @@index([scheduleEnabled, nextScheduledRunAt])
 }
 
 model WorkflowRun {
@@ -602,4 +632,261 @@ model WorkflowSheetRow {
 
   @@index([flowId, sheetName, createdAt])
   @@index([tenantId, userId])
+}
+
+model McpServer {
+  id                String    @id @default(cuid())
+  tenantId          String
+  userId            String
+  name              String
+  endpointUrl       String
+  transport         String    @default("streamable_http") // streamable_http
+  authType          String    @default("none") // none | bearer | custom_header
+  authHeaderName    String?
+  encryptedSecretId String?
+  keyHint           String?
+  enabled           Boolean   @default(true)
+  status            String    @default("pending") // pending | connected | error | disabled
+  lastError         String?
+  lastSyncedAt      DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  tenant Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tools  McpServerTool[]
+
+  @@unique([tenantId, userId, name])
+  @@index([tenantId, userId, enabled])
+}
+
+model McpServerTool {
+  id              String   @id @default(cuid())
+  serverId        String
+  tenantId        String
+  userId          String
+  toolName        String
+  qualifiedName   String
+  description     String
+  inputSchemaJson String
+  risk            String   @default("write") // read | write
+  allowed         Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  server McpServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
+
+  @@unique([serverId, toolName])
+  @@index([tenantId, userId, allowed])
+}
+
+model UserTask {
+  id             String    @id @default(cuid())
+  tenantId       String
+  userId         String
+  projectId      String?
+  conversationId String?
+  missionId      String?
+  title          String
+  description    String?
+  status         String    @default("pending") // pending | in_progress | blocked | completed | cancelled
+  priority       String    @default("medium") // low | medium | high | urgent
+  dueAt          DateTime?
+  timezone       String?
+  completedAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  tenant    Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reminders Reminder[]
+
+  @@index([tenantId, userId, status])
+  @@index([tenantId, userId, dueAt])
+}
+
+model Reminder {
+  id                String    @id @default(cuid())
+  tenantId          String
+  userId            String
+  taskId            String?
+  title             String
+  message           String?
+  scheduledFor      DateTime
+  timezone          String
+  recurrence        String    @default("none") // none | daily | weekly | monthly
+  status            String    @default("pending") // pending | processing | delivered | failed | cancelled
+  quietHoursRespect Boolean   @default(true)
+  attempts          Int       @default(0)
+  maxAttempts       Int       @default(3)
+  lastError         String?
+  deliveryKey       String?   @unique
+  deliveredAt       DateTime?
+  lastAttemptAt     DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  tenant Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  task   UserTask? @relation(fields: [taskId], references: [id], onDelete: SetNull)
+
+  @@index([status, scheduledFor])
+  @@index([tenantId, userId, status])
+}
+
+model Mission {
+  id             String    @id @default(cuid())
+  tenantId       String
+  userId         String
+  conversationId String?
+  title          String
+  goal           String
+  status         String    @default("draft") // draft | awaiting_approval | queued | running | paused | blocked | completed | failed | cancelled
+  progress       Int       @default(0)
+  outcomeSummary String?
+  artifactsJson  String?
+  error          String?
+  startedAt      DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  tenant Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  steps  MissionStep[]
+
+  @@index([tenantId, userId, status])
+}
+
+model MissionStep {
+  id              String    @id @default(cuid())
+  missionId       String
+  tenantId        String
+  userId          String
+  stepOrder       Int
+  title           String
+  instruction     String
+  dependsOnStepId String?
+  toolName        String?
+  toolInputJson   String?
+  requiresApproval Boolean  @default(false)
+  approvalId      String?
+  status          String    @default("pending") // pending | running | waiting_approval | completed | failed | cancelled
+  idempotencyKey  String    @unique
+  outputJson      String?
+  error           String?
+  attempts        Int       @default(0)
+  startedAt       DateTime?
+  completedAt     DateTime?
+
+  mission Mission @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([missionId, stepOrder])
+  @@index([tenantId, userId, status])
+}
+
+model WhatsAppWebSession {
+  id                    String    @id @default(cuid())
+  tenantId              String
+  userId                String
+  status                String    @default("disconnected") // disconnected | connecting | qr_ready | connected | logged_out | error
+  phoneJid              String?
+  phoneLid              String?
+  phoneNumber           String?
+  displayName           String?
+  avatarUrl             String?
+  qrDataUrl             String?
+  qrText                String?
+  pairingCode           String?
+  lastError             String?
+  welcomeSentAt         DateTime?
+  dmPolicy              String    @default("self_only") // off | self_only | prefix_command | allowlist | all_dms
+  groupPolicy           String    @default("off") // off | prefix_command | allowlist
+  replyMode             String    @default("draft_approval") // draft_approval | auto_reply
+  allowSelfChatCommands Boolean   @default(true)
+  commandPrefix         String    @default("/matrix")
+  allowlistJson         String    @default("[]")
+  autoReconnect         Boolean   @default(true)
+  lastConnectedAt       DateTime?
+  lastSyncedAt          DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, userId])
+  @@index([tenantId, userId, status])
+}
+
+model WhatsAppWebAuthKey {
+  id         String   @id @default(cuid())
+  tenantId   String
+  userId     String
+  keyType    String // creds | pre-key | session | sender-key | app-state-sync-key | etc.
+  keyId      String
+  ciphertext String
+  iv         String
+  authTag    String
+  updatedAt  DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, userId, keyType, keyId])
+  @@index([tenantId, userId, keyType])
+}
+
+model WhatsAppChat {
+  id               String    @id @default(cuid())
+  tenantId         String
+  userId           String
+  jid              String
+  name             String?
+  phoneNumber      String?
+  avatarUrl        String?
+  isGroup          Boolean   @default(false)
+  unreadCount      Int       @default(0)
+  isPinned         Boolean   @default(false)
+  isArchived       Boolean   @default(false)
+  isMuted          Boolean   @default(false)
+  participantCount Int?
+  lastMessageText  String?
+  lastDirection    String? // inbound | outbound
+  lastMessageAt    DateTime?
+  metadataJson     String?
+  updatedAt        DateTime  @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, userId, jid])
+  @@index([tenantId, userId, lastMessageAt])
+}
+
+model WhatsAppMessage {
+  id             String   @id @default(cuid())
+  tenantId       String
+  userId         String
+  chatJid        String
+  waMessageId    String
+  senderJid      String?
+  senderName     String?
+  fromMe         Boolean  @default(false)
+  direction      String // inbound | outbound
+  messageType    String   @default("text") // text | image | document | audio | video | sticker | other
+  bodyText       String
+  quotedBodyText String?
+  status         String   @default("received") // received | sent | delivered | read | draft | failed
+  aiHandled      Boolean  @default(false)
+  timestamp      DateTime @default(now())
+  createdAt      DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, userId, chatJid, waMessageId])
+  @@index([tenantId, userId, chatJid, timestamp])
 }

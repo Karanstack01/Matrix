@@ -12,6 +12,7 @@ import {
   Link2,
   Mail,
   Maximize2,
+  MessageCircle,
   Minus,
   Pencil,
   Play,
@@ -47,7 +48,9 @@ export interface PaletteStepDefinition {
     | "form"
     | "condition"
     | "webhook"
+    | "schedule"
     | "email"
+    | "whatsapp"
     | "delay"
     | "document"
     | "sheet"
@@ -82,12 +85,28 @@ export const PALETTE_STEPS: PaletteStepDefinition[] = [
     iconName: "webhook",
   },
   {
+    type: "trigger_schedule",
+    label: "Schedule / Cron",
+    subtitle: "Recurring DB timer",
+    accentClass: "border-cyan-400/50 text-cyan-300",
+    chipClass: "bg-cyan-500/15 text-cyan-300 border-cyan-500/30",
+    iconName: "schedule",
+  },
+  {
     type: "action_email",
     label: "Message / Email",
     subtitle: "Gmail draft or send",
     accentClass: "border-orange-400/50 text-orange-300",
     chipClass: "bg-orange-500/15 text-orange-300 border-orange-500/30",
     iconName: "email",
+  },
+  {
+    type: "action_whatsapp",
+    label: "WhatsApp",
+    subtitle: "WhatsApp Web Linked Device",
+    accentClass: "border-emerald-400/50 text-emerald-300",
+    chipClass: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
+    iconName: "whatsapp",
   },
   {
     type: "logic_delay",
@@ -147,8 +166,12 @@ function StepIcon({ type, size = 15 }: { type: FlowNodeType; size?: number }) {
       return <GitBranch size={size} />;
     case "trigger_webhook":
       return <Webhook size={size} />;
+    case "trigger_schedule":
+      return <Clock size={size} />;
     case "action_email":
       return <Mail size={size} />;
+    case "action_whatsapp":
+      return <MessageCircle size={size} />;
     case "logic_delay":
       return <Clock size={size} />;
     case "action_document":
@@ -207,6 +230,19 @@ export function createDefaultNode(type: FlowNodeType, x: number, y: number): Flo
         subtitle: "Manual / test trigger",
         position: { x, y },
         config: { samplePayload: { name: "User", email: "user@company.example" } },
+      };
+    case "trigger_schedule":
+      return {
+        id,
+        type,
+        label: "Scheduled Cron",
+        subtitle: "Recurring flow trigger",
+        position: { x, y },
+        config: {
+          scheduleEnabled: true,
+          cronExpression: "0 9 * * *",
+          scheduleTimezone: "Asia/Kolkata",
+        },
       };
     case "action_google_sheet":
       return {
@@ -293,6 +329,21 @@ export function createDefaultNode(type: FlowNodeType, x: number, y: number): Flo
           toTemplate: "{{trigger.email}}",
           subjectTemplate: "{{ai.personalizedSubject}}",
           bodyTemplate: "{{ai.personalizedBody}}",
+        },
+      };
+    case "action_whatsapp":
+      return {
+        id,
+        type,
+        label: "Send WhatsApp",
+        subtitle: "WhatsApp Web Linked Device",
+        position: { x, y },
+        config: {
+          waMode: "text",
+          waDeliveryMode: "approval_queue",
+          waAllowUnattendedSend: false,
+          waRecipientTemplate: "{{trigger.phone}}",
+          waTextTemplate: "Hi {{trigger.name}}, your update is ready.",
         },
       };
     case "action_document":
@@ -677,6 +728,38 @@ export function FlowCanvas({
                   : node.config.deliveryMode === "gmail_draft"
                     ? "Gmail Draft"
                     : "Approval Gate",
+              tone: "border-[#324635] bg-[#162018] text-[#c6f879]",
+            },
+          ];
+        case "action_whatsapp":
+          return [
+            {
+              text: node.config.waRecipientTemplate || "{{trigger.phone}}",
+              tone: "border-emerald-500/30 bg-emerald-500/10 text-[#dce7da]",
+            },
+            {
+              text:
+                node.config.waMode === "document"
+                  ? "PDF / Doc"
+                  : "Text",
+              tone: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
+            },
+            {
+              text:
+                node.config.waDeliveryMode === "auto_send" && node.config.waAllowUnattendedSend
+                  ? "Auto-Send"
+                  : "Approval Gate",
+              tone: "border-[#324635] bg-[#162018] text-[#c6f879]",
+            },
+          ];
+        case "trigger_schedule":
+          return [
+            {
+              text: node.config.cronExpression || "0 9 * * *",
+              tone: "border-cyan-500/30 bg-cyan-500/10 text-cyan-200",
+            },
+            {
+              text: node.config.scheduleTimezone || "UTC",
               tone: "border-[#324635] bg-[#162018] text-[#c6f879]",
             },
           ];
