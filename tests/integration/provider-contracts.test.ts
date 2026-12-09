@@ -397,4 +397,65 @@ describe("Multi-Provider Adapter Contract & Failover Tests", () => {
     expect(auditEntry!.outcome).toBe("failure");
     expect(auditEntry!.detailJson).toContain("problemStatement");
   });
+
+  it("preserves Gemini thoughtSignature across multi-round functionCall messages", async () => {
+    const capturedBodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string | URL, init?: RequestInit) => {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        capturedBodies.push(parsed);
+        if (capturedBodies.length === 1) {
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  finishReason: "STOP",
+                  content: {
+                    parts: [
+                      {
+                        thoughtSignature: "sig_gemini_round1_xyz",
+                        functionCall: { name: "gmail_search", args: { query: "unread" } },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            candidates: [{ finishReason: "STOP", content: { parts: [{ text: "Done." }] } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }),
+    );
+
+    const gem = new GeminiAdapter({ apiKey: "AIza-test-sig", defaultModel: "gemini-2.5-flash" });
+    const round1 = await gem.generate({
+      model: "gemini-2.5-flash",
+      messages: [{ role: "user", content: "Check unread mail" }],
+    });
+    expect(round1.toolCalls?.[0]?.thoughtSignature).toBe("sig_gemini_round1_xyz");
+
+    const round2 = await gem.generate({
+      model: "gemini-2.5-flash",
+      messages: [
+        { role: "user", content: "Check unread mail" },
+        { role: "assistant", content: "", toolCalls: round1.toolCalls },
+        { role: "tool", name: "gmail_search", content: JSON.stringify({ threads: [] }) },
+      ],
+    });
+    expect(round2.text).toBe("Done.");
+
+    const secondContents = capturedBodies[1]?.contents as Array<{
+      role: string;
+      parts: Array<{ functionCall?: { name: string }; thoughtSignature?: string }>;
+    }>;
+    const modelTurn = secondContents.find((c) => c.role === "model");
+    expect(modelTurn?.parts[0]?.thoughtSignature).toBe("sig_gemini_round1_xyz");
+  });
 });

@@ -1,4 +1,5 @@
 import { buildExecutionPlan, type ExecutionPlan } from "../agents/planner";
+import { resolvePermittedMcpToolsForUser } from "../mcp/client";
 import { wrapUntrustedExternalData } from "../agents/prompt-loader";
 import { loadCompositeSystemPrompt } from "../agents/registry";
 import { enforceRateLimit } from "../auth/rate-limit";
@@ -537,9 +538,14 @@ export async function runMatrixOrchestrator(
       (p) => p.enabled && p.providerId !== "mock",
     );
 
+    const dynamicMcpTools = hasRealModelProvider
+      ? await resolvePermittedMcpToolsForUser(input.auth)
+      : [];
+    const mcpToolMap = new Map(dynamicMcpTools.map((t) => [t.name, t]));
+
     const exposedTools: ModelToolDefinition[] = hasRealModelProvider
-      ? Array.from(TOOL_REGISTRY.values())
-          .filter((t) => {
+      ? [
+          ...Array.from(TOOL_REGISTRY.values()).filter((t) => {
             if (runtimeCap.deniedTools.has(t.name)) return false;
             const anyScopes = t.requiredAnyScopes ?? [];
             const allOk =
@@ -553,12 +559,13 @@ export async function runMatrixOrchestrator(
                 satisfiesGoogleScope(runtimeCap.grantedGoogleScopes, sc),
               );
             return allOk && anyOk;
-          })
-          .map((t) => ({
-            name: t.name,
-            description: t.description,
-            parametersSchema: t.jsonParametersSchema,
-          }))
+          }),
+          ...dynamicMcpTools.filter((t) => !runtimeCap.deniedTools.has(t.name)),
+        ].map((t) => ({
+          name: t.name,
+          description: t.description,
+          parametersSchema: t.jsonParametersSchema,
+        }))
       : [];
 
     const gatewayCtx = {
@@ -595,8 +602,23 @@ export async function runMatrixOrchestrator(
       if (hasRealModelProvider && exposedTools.length > 0) {
         const loopMessages: ModelMessage[] = [...bounded.messages];
         const MAX_TOOL_ROUNDS = 6;
+        const MAX_ORCHESTRATION_MS = 90_000;
+        const loopStartedAt = Date.now();
+        const turnToolCache = new Map<string, string>();
 
         for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+          if (input.signal?.aborted) {
+            throw new MatrixError({
+              code: "TIMEOUT",
+              message: "Orchestration cancelled by client abort signal.",
+            });
+          }
+          if (Date.now() - loopStartedAt > MAX_ORCHESTRATION_MS) {
+            disclosures.push(
+              "Execution runtime budget reached; returning verified progress collected so far.",
+            );
+            break;
+          }
           const gwRes = await generateViaGateway(
             {
               system: enrichedSystemPrompt,
@@ -630,7 +652,7 @@ export async function runMatrixOrchestrator(
           });
 
           for (const tc of modelToolCalls) {
-            const tool = getRegisteredTool(tc.name);
+            const tool = getRegisteredTool(tc.name) ?? mcpToolMap.get(tc.name);
             if (!tool) {
               loopMessages.push({
                 role: "tool",
@@ -666,6 +688,25 @@ export async function runMatrixOrchestrator(
                   parsedArgs = {};
                 }
               }
+              const callKey = `${tool.name}:${JSON.stringify(
+                Object.keys(parsedArgs)
+                  .sort()
+                  .reduce<Record<string, unknown>>((acc, k) => {
+                    acc[k] = parsedArgs[k];
+                    return acc;
+                  }, {}),
+              )}`;
+              const cachedToolContent = turnToolCache.get(callKey);
+              if (cachedToolContent) {
+                loopMessages.push({
+                  role: "tool",
+                  name: tool.name,
+                  toolCallId: tc.id,
+                  content: cachedToolContent,
+                });
+                continue;
+              }
+
               const gwToolResult = await authorizeAndExecuteTool(tool, parsedArgs, {
                 auth: input.auth,
                 requestId,
@@ -692,17 +733,19 @@ export async function runMatrixOrchestrator(
                   status: "approval_required",
                   summary: apr.previewTitle,
                 });
+                const aprContent = JSON.stringify({
+                  status: "approval_required",
+                  approvalId: apr.id,
+                  previewTitle: apr.previewTitle,
+                  previewSummary: apr.previewSummary,
+                  note: "Queued cleanly for user confirmation before external execution.",
+                });
+                turnToolCache.set(callKey, aprContent);
                 loopMessages.push({
                   role: "tool",
                   name: tool.name,
                   toolCallId: tc.id,
-                  content: JSON.stringify({
-                    status: "approval_required",
-                    approvalId: apr.id,
-                    previewTitle: apr.previewTitle,
-                    previewSummary: apr.previewSummary,
-                    note: "Queued cleanly for user confirmation before external execution.",
-                  }),
+                  content: aprContent,
                 });
               } else if (gwToolResult.status === "executed") {
                 if (!executedTools.includes(tool.name)) {
@@ -753,11 +796,13 @@ export async function runMatrixOrchestrator(
                     ? serialized
                     : wrapUntrustedExternalData(srcKind, tool.name, serialized);
 
+                const boundedContent = wrapped.slice(0, 4500);
+                turnToolCache.set(callKey, boundedContent);
                 loopMessages.push({
                   role: "tool",
                   name: tool.name,
                   toolCallId: tc.id,
-                  content: wrapped.slice(0, 12000),
+                  content: boundedContent,
                 });
               }
             } catch (err) {

@@ -8,8 +8,10 @@ import { recordAuditLog } from "../observability/audit";
 import { MatrixError } from "../shared/errors";
 import { createGoogleDriveFile } from "../tools/drive/client";
 import { ingestUploadedFile } from "../tools/files/processor";
+import { buildSignedPublicFileUrl } from "../tools/files/signed-url";
 import { authorizeAndExecuteTool } from "../tools/permissions/gateway";
 import { getRegisteredTool } from "../tools/registry/registry";
+import { sanitizePhone } from "../tools/whatsapp/web-policy";
 import {
   appendGoogleSheetRow,
   readGoogleSheetRange,
@@ -299,7 +301,8 @@ export async function executeWorkflowFlow(
       switch (node.type) {
         case "trigger_form":
         case "trigger_webhook":
-        case "trigger_manual": {
+        case "trigger_manual":
+        case "trigger_schedule": {
           stepInput = { triggerType: opts.triggerType };
           stepOutput = { ...ctx.trigger, triggeredAt: new Date().toISOString() };
           break;
@@ -793,6 +796,7 @@ export async function executeWorkflowFlow(
 
           let fileId: string | undefined;
           let downloadUrl: string | undefined;
+          let publicDownloadUrl: string | undefined;
           if (node.config.saveToFiles !== false) {
             const saved = await ingestUploadedFile(opts.auth, {
               originalName: exported.filename,
@@ -802,6 +806,11 @@ export async function executeWorkflowFlow(
             });
             fileId = saved.id;
             downloadUrl = `/api/files/${saved.id}/download`;
+            publicDownloadUrl = buildSignedPublicFileUrl({
+              fileId: saved.id,
+              tenantId: opts.auth.tenantId,
+              userId: opts.auth.userId,
+            });
           }
 
           let driveFileId: string | undefined;
@@ -833,6 +842,7 @@ export async function executeWorkflowFlow(
             validatedBinary: exported.validated,
             ...(fileId ? { fileId } : {}),
             ...(downloadUrl ? { downloadUrl } : {}),
+            ...(publicDownloadUrl ? { publicDownloadUrl } : {}),
             ...(driveFileId ? { driveFileId } : {}),
             ...(driveWebViewLink ? { driveWebViewLink } : {}),
             ...(driveError ? { driveError } : {}),
@@ -840,6 +850,108 @@ export async function executeWorkflowFlow(
             markdown,
           };
           ctx.doc = stepOutput;
+          break;
+        }
+
+        case "action_whatsapp": {
+          const rawRecipient = interpolateTemplate(
+            node.config.waRecipientTemplate || "{{trigger.phone}}",
+            ctx,
+          ).trim();
+          const sanitizedRecipient = sanitizePhone(rawRecipient, "91");
+          const mode = node.config.waMode === "document" ? "document" : "text";
+          const rawContent = interpolateTemplate(
+            node.config.waTextTemplate || "{{ai.text}}",
+            ctx,
+          ).trim();
+          const rawFileUrl = interpolateTemplate(
+            node.config.waFileUrlTemplate || "",
+            ctx,
+          ).trim();
+          const fileUrl = rawFileUrl || undefined;
+          const composedText =
+            mode === "document" && fileUrl
+              ? [rawContent || "Document ready:", fileUrl].join("\n")
+              : rawContent;
+
+          if (mode === "document" && !fileUrl) {
+            throw new MatrixError({
+              code: "VALIDATION_ERROR",
+              message: `Document URL (e.g. {{doc.publicDownloadUrl}}) is required in "${node.label}".`,
+            });
+          }
+          if (!composedText) {
+            throw new MatrixError({
+              code: "VALIDATION_ERROR",
+              message: `WhatsApp message content is empty in "${node.label}".`,
+            });
+          }
+
+          const requestedMode = node.config.waDeliveryMode ?? "approval_queue";
+          const canAutoSend =
+            requestedMode === "auto_send" && node.config.waAllowUnattendedSend === true;
+
+          stepInput = {
+            mode,
+            deliveryMode: canAutoSend ? "auto_send" : "approval_queue",
+            recipient: sanitizedRecipient,
+            ...(fileUrl ? { fileUrl } : {}),
+          };
+
+          const waTool = getRegisteredTool("whatsapp_web_send");
+          if (!waTool) throw new Error("whatsapp_web_send tool missing");
+
+          if (canAutoSend) {
+            await recordAuditLog({
+              tenantId: opts.auth.tenantId,
+              userId: opts.auth.userId,
+              requestId: opts.requestId,
+              action: "flow.whatsapp.auto_send_authorized",
+              resource: `flow:${flow.id}:node:${node.id}`,
+              outcome: "success",
+              detail: { recipient: sanitizedRecipient, mode, runId: runRecord.id },
+            });
+          }
+
+          const gwResult = await authorizeAndExecuteTool(
+            waTool,
+            {
+              to: sanitizedRecipient,
+              text: composedText,
+            },
+            {
+              auth: opts.auth,
+              requestId: opts.requestId,
+              confirmedByUser: canAutoSend,
+              flowMeta: {
+                flowId: flow.id,
+                flowRunId: runRecord.id,
+                flowNodeId: node.id,
+              },
+            },
+          );
+
+          if (gwResult.status === "approval_required") {
+            stepStatus = "waiting_approval";
+            waitingForApproval = true;
+          }
+
+          const execOut =
+            gwResult.output && typeof gwResult.output === "object"
+              ? (gwResult.output as Record<string, unknown>)
+              : null;
+
+          stepOutput = {
+            mode,
+            deliveryMode: canAutoSend ? "auto_send" : "approval_queue",
+            status: gwResult.status,
+            recipient: sanitizedRecipient,
+            ...(fileUrl ? { fileUrl } : {}),
+            messageId: execOut?.waMessageId ?? null,
+            route: "whatsapp_web",
+            approvalId: gwResult.approval?.id ?? null,
+            result: execOut,
+          };
           break;
         }
 

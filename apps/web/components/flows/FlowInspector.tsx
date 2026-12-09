@@ -9,6 +9,7 @@ import {
   ExternalLink,
   GitBranch,
   Link2,
+  MessageCircle,
   Plus,
   Table2,
   Trash2,
@@ -67,6 +68,7 @@ interface FlowInspectorProps {
 
 const BRANCH_STEP_OPTIONS: Array<{ type: FlowNodeType; label: string }> = [
   { type: "action_document", label: "Document (PDF/DOCX)" },
+  { type: "action_whatsapp", label: "WhatsApp Message" },
   { type: "action_email", label: "Message / Email" },
   { type: "action_google_sheet", label: "Google Sheet" },
   { type: "ai_agent", label: "MATRIX AI" },
@@ -121,6 +123,13 @@ export function FlowInspector({
     if (up.type === "action_google_sheet") {
       availableVariables.push("{{sheet.rowCount}}", "{{sheet.rowsJson}}");
     }
+    if (up.type === "action_document") {
+      availableVariables.push(
+        "{{doc.publicDownloadUrl}}",
+        "{{doc.filename}}",
+        "{{doc.title}}",
+      );
+    }
     if (up.type === "ai_agent") {
       for (const f of up.config.outputFields ?? []) {
         availableVariables.push(`{{ai.${f.key}}}`);
@@ -138,7 +147,10 @@ export function FlowInspector({
       | "toTemplate"
       | "objectiveTemplate"
       | "contentTemplate"
-      | "titleTemplate",
+      | "titleTemplate"
+      | "waRecipientTemplate"
+      | "waTextTemplate"
+      | "waFileUrlTemplate",
     token: string,
   ) => {
     const current = String(node.config[fieldName] ?? "");
@@ -410,6 +422,54 @@ export function FlowInspector({
                 </div>
               ))}
             </div>
+          </div>
+        )}
+
+        {/* SCHEDULED CRON CONFIG */}
+        {node.type === "trigger_schedule" && (
+          <div className="space-y-3 border-t border-[#223025] pt-3">
+            <label className="flex items-center gap-2 text-xs font-semibold text-white">
+              <input
+                type="checkbox"
+                checked={node.config.scheduleEnabled ?? true}
+                onChange={(e) => updateConfig({ scheduleEnabled: e.target.checked })}
+                className="accent-[#c6f879]"
+              />
+              Enable Scheduled Execution (requires Flow status = Active)
+            </label>
+            <label className="block">
+              <span className="font-semibold text-[#9eb6a0]">Preset Cadence</span>
+              <select
+                value={node.config.cronExpression ?? "0 9 * * *"}
+                onChange={(e) => updateConfig({ cronExpression: e.target.value })}
+                className="mt-1 h-9 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2 text-white"
+              >
+                <option value="*/15 * * * *">Every 15 Minutes (*/15 * * * *)</option>
+                <option value="0 * * * *">Hourly (0 * * * *)</option>
+                <option value="0 9 * * *">Daily at 09:00 (0 9 * * *)</option>
+                <option value="0 9 * * 1">Weekly Monday 09:00 (0 9 * * 1)</option>
+              </select>
+            </label>
+            <label className="block">
+              <span className="font-semibold text-[#9eb6a0]">
+                Custom 5-Field Cron (min &gt;= 5m interval)
+              </span>
+              <input
+                value={node.config.cronExpression ?? "0 9 * * *"}
+                onChange={(e) => updateConfig({ cronExpression: e.target.value })}
+                placeholder="0 9 * * *"
+                className="mt-1 h-9 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2.5 font-mono text-white"
+              />
+            </label>
+            <label className="block">
+              <span className="font-semibold text-[#9eb6a0]">Schedule Timezone (IANA)</span>
+              <input
+                value={node.config.scheduleTimezone ?? "Asia/Kolkata"}
+                onChange={(e) => updateConfig({ scheduleTimezone: e.target.value })}
+                placeholder="Asia/Kolkata"
+                className="mt-1 h-9 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2.5 text-white"
+              />
+            </label>
           </div>
         )}
 
@@ -756,6 +816,143 @@ export function FlowInspector({
                 className="mt-1 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] p-2 text-white"
               />
             </label>
+          </div>
+        )}
+
+        {/* WHATSAPP ACTION CONFIG */}
+        {node.type === "action_whatsapp" && (
+          <div className="space-y-3 rounded-xl border border-emerald-500/25 bg-[#0f1610] p-3">
+            <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
+              <MessageCircle size={13} />
+              <span>WhatsApp Web Delivery (Linked Device)</span>
+            </div>
+
+            <label className="block">
+              <span className="font-semibold text-[#9eb6a0]">Delivery & Approval Gate</span>
+              <select
+                value={node.config.waDeliveryMode ?? "approval_queue"}
+                onChange={(e) =>
+                  updateConfig({
+                    waDeliveryMode: e.target.value as "approval_queue" | "auto_send",
+                    waAllowUnattendedSend:
+                      e.target.value === "auto_send" ? node.config.waAllowUnattendedSend : false,
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2 py-1.5 text-white"
+              >
+                <option value="approval_queue">Queue in Approvals (Safe Default)</option>
+                <option value="auto_send">Auto-Send Immediately</option>
+              </select>
+            </label>
+
+            {node.config.waDeliveryMode === "auto_send" && (
+              <label className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-200">
+                <input
+                  type="checkbox"
+                  checked={node.config.waAllowUnattendedSend ?? false}
+                  onChange={(e) => updateConfig({ waAllowUnattendedSend: e.target.checked })}
+                  className="mt-0.5 accent-[#9dff3c]"
+                />
+                <span>
+                  I authorize unattended WhatsApp delivery without human approval (audit-logged).
+                </span>
+              </label>
+            )}
+
+            <label className="block">
+              <span className="font-semibold text-[#9eb6a0]">Message Mode</span>
+              <select
+                value={node.config.waMode === "document" ? "document" : "text"}
+                onChange={(e) =>
+                  updateConfig({
+                    waMode: e.target.value as "text" | "document",
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2 py-1.5 text-white"
+              >
+                <option value="text">WhatsApp Text Message</option>
+                <option value="document">Document / PDF Link + Message</option>
+              </select>
+            </label>
+
+            <label className="block">
+              <span className="font-semibold text-[#9eb6a0]">
+                Recipient Phone Template (auto-prefixed with +91 for 10 digits)
+              </span>
+              <input
+                type="text"
+                value={node.config.waRecipientTemplate ?? "{{trigger.phone}}"}
+                onChange={(e) => updateConfig({ waRecipientTemplate: e.target.value })}
+                placeholder="{{trigger.phone}}"
+                className="mt-1 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2 py-1.5 text-white"
+              />
+            </label>
+
+            <label className="block">
+              <span className="font-semibold text-[#9eb6a0]">
+                {node.config.waMode === "document" ? "Document Caption / Message" : "Text Message"}
+              </span>
+              <textarea
+                rows={3}
+                value={node.config.waTextTemplate ?? ""}
+                onChange={(e) => updateConfig({ waTextTemplate: e.target.value })}
+                placeholder="Hi {{trigger.name}}, your requested document is ready."
+                className="mt-1 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] p-2 text-white"
+              />
+            </label>
+
+            {node.config.waMode === "document" && (
+              <div className="space-y-2 rounded-lg border border-[#243227] bg-[#0a0f0b] p-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[#9eb6a0]">
+                    Document / PDF File URL
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateConfig({ waFileUrlTemplate: "{{doc.publicDownloadUrl}}" })
+                    }
+                    className="rounded border border-[#324635] bg-[#162018] px-1.5 py-0.5 font-mono text-[10px] text-[#c6f879] hover:border-[#9dff3c]/50"
+                  >
+                    + {"{{doc.publicDownloadUrl}}"}
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={node.config.waFileUrlTemplate ?? ""}
+                  onChange={(e) => updateConfig({ waFileUrlTemplate: e.target.value })}
+                  placeholder="{{doc.publicDownloadUrl}}"
+                  className="w-full rounded border border-[#2c3d2f] bg-[#0f1610] px-2 py-1 text-white"
+                />
+              </div>
+            )}
+
+            {uniqueVars.length > 0 && (
+              <div>
+                <div className="text-[10px] font-semibold text-[#8ca38e]">
+                  Insert Variable (into recipient phone or message):
+                </div>
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {uniqueVars.map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() =>
+                        appendVarToField(
+                          node.config.waMode === "text" || node.config.waMode === "document"
+                            ? "waTextTemplate"
+                            : "waRecipientTemplate",
+                          v,
+                        )
+                      }
+                      className="rounded border border-[#2f4232] bg-[#142016] px-1.5 py-0.5 font-mono text-[10px] text-[#9dff3c] hover:border-[#9dff3c]/50"
+                    >
+                      + {v}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

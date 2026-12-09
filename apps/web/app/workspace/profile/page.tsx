@@ -13,6 +13,10 @@ export default function ProfilePage() {
   const [language, setLanguage] = useState<"en" | "hinglish">(user?.language ?? "en");
   const [memoryEnabled, setMemoryEnabled] = useState(user?.memoryEnabled ?? true);
   const [retentionDays, setRetentionDays] = useState(user?.retentionDays ?? 90);
+  const [timezone, setTimezone] = useState(user?.timezone ?? "Asia/Kolkata");
+  const [quietEnabled, setQuietEnabled] = useState(false);
+  const [quietStartHour, setQuietStartHour] = useState(22);
+  const [quietEndHour, setQuietEndHour] = useState(7);
   const [profileMsg, setProfileMsg] = useState<string | null>(null);
 
   const [currentPassword, setCurrentPassword] = useState("");
@@ -26,6 +30,21 @@ export default function ProfilePage() {
       setLanguage(user.language);
       setMemoryEnabled(user.memoryEnabled);
       if (user.retentionDays) setRetentionDays(user.retentionDays);
+      if (user.timezone) setTimezone(user.timezone);
+      if (user.quietHoursJson) {
+        try {
+          const q = JSON.parse(user.quietHoursJson) as {
+            enabled?: boolean;
+            startHour?: number;
+            endHour?: number;
+          };
+          setQuietEnabled(Boolean(q.enabled));
+          if (typeof q.startHour === "number") setQuietStartHour(q.startHour);
+          if (typeof q.endHour === "number") setQuietEndHour(q.endHour);
+        } catch {
+          // Ignore malformed quiet hours JSON
+        }
+      }
     }
     if (tenant) {
       setWorkspaceName(tenant.name);
@@ -44,6 +63,12 @@ export default function ProfilePage() {
         language,
         memoryEnabled,
         retentionDays,
+        timezone: timezone.trim() || null,
+        quietHours: {
+          enabled: quietEnabled,
+          startHour: quietStartHour,
+          endHour: quietEndHour,
+        },
       }),
     });
     const d = (await res.json()) as { error?: { message?: string } };
@@ -224,6 +249,49 @@ export default function ProfilePage() {
                 />
               </label>
             </div>
+
+            <div className="grid grid-cols-3 gap-3 text-xs">
+              <label className="col-span-3 block sm:col-span-1">
+                <span className="text-[#8ea592]">IANA Timezone</span>
+                <input
+                  value={timezone}
+                  onChange={(e) => setTimezone(e.target.value)}
+                  placeholder="Asia/Kolkata"
+                  className="mt-1 h-10 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-3 text-white"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[#8ea592]">Quiet Start (0-23)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={23}
+                  value={quietStartHour}
+                  onChange={(e) => setQuietStartHour(Number(e.target.value))}
+                  className="mt-1 h-10 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-3 text-white"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[#8ea592]">Quiet End (0-23)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={23}
+                  value={quietEndHour}
+                  onChange={(e) => setQuietEndHour(Number(e.target.value))}
+                  className="mt-1 h-10 w-full rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-3 text-white"
+                />
+              </label>
+            </div>
+
+            <label className="flex items-center gap-2.5 text-xs text-[#dce8da]">
+              <input
+                type="checkbox"
+                checked={quietEnabled}
+                onChange={(e) => setQuietEnabled(e.target.checked)}
+              />
+              Enforce reminder quiet hours window in my local timezone
+            </label>
 
             <label className="flex items-center gap-2.5 text-xs text-[#dce8da]">
               <input

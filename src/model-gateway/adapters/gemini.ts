@@ -147,6 +147,7 @@ export class GeminiAdapter implements ModelAdapter {
                     ? tc.arguments
                     : {},
               },
+              ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
             });
           }
           return { role: "model", parts };
@@ -220,6 +221,8 @@ export class GeminiAdapter implements ModelAdapter {
         content?: {
           parts?: Array<{
             text?: string;
+            thoughtSignature?: string;
+            thought_signature?: string;
             functionCall?: { name: string; args: unknown };
           }>;
         };
@@ -239,11 +242,15 @@ export class GeminiAdapter implements ModelAdapter {
 
     const toolCalls: ModelToolCall[] = parts
       .filter((p) => p.functionCall)
-      .map((p, idx) => ({
-        id: `gemini_tc_${idx}_${Date.now()}`,
-        name: p.functionCall!.name,
-        arguments: p.functionCall!.args,
-      }));
+      .map((p, idx) => {
+        const sig = p.thoughtSignature ?? p.thought_signature;
+        return {
+          id: `gemini_tc_${idx}_${Date.now()}`,
+          name: p.functionCall!.name,
+          arguments: p.functionCall!.args,
+          ...(sig ? { thoughtSignature: sig } : {}),
+        };
+      });
 
     return {
       text: text || undefined,

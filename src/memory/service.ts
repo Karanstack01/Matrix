@@ -13,7 +13,7 @@ const SECRET_LIKE_PATTERNS = [
   /\b(?:\d[ -]*?){13,16}\b/, // potential payment card digits
 ];
 
-export type MemoryType = "preference" | "project" | "task_state" | "fact";
+export type MemoryType = "preference" | "project" | "task_state" | "fact" | "relationship";
 
 export interface MemoryWriteInput {
   projectId?: string | null;
@@ -23,6 +23,24 @@ export interface MemoryWriteInput {
   source?: "user_explicit" | "conversation_inferred" | "document";
   confidence?: number;
   confirmed?: boolean;
+  expiresAt?: Date | string | null;
+  ttlDays?: number | null;
+}
+
+function resolveMemoryExpiresAt(input: {
+  expiresAt?: Date | string | null;
+  ttlDays?: number | null;
+}): Date | null | undefined {
+  if (input.expiresAt === null) return null;
+  if (input.expiresAt instanceof Date) return input.expiresAt;
+  if (typeof input.expiresAt === "string" && input.expiresAt.trim()) {
+    const d = new Date(input.expiresAt);
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  if (typeof input.ttlDays === "number" && input.ttlDays > 0) {
+    return new Date(Date.now() + input.ttlDays * 24 * 60 * 60 * 1000);
+  }
+  return undefined;
 }
 
 export function containsSensitiveSecret(text: string): boolean {
@@ -81,6 +99,8 @@ export async function upsertMemory(
     },
   });
 
+  const resolvedExpiresAt = resolveMemoryExpiresAt(input);
+
   if (existing) {
     return prisma.memory.update({
       where: { id: existing.id },
@@ -90,6 +110,7 @@ export async function upsertMemory(
         source: input.source ?? existing.source,
         confidence: input.confidence ?? existing.confidence,
         confirmed: input.confirmed ?? existing.confirmed,
+        ...(resolvedExpiresAt !== undefined ? { expiresAt: resolvedExpiresAt } : {}),
       },
     });
   }
@@ -106,6 +127,7 @@ export async function upsertMemory(
       confidence: input.confidence ?? 1.0,
       confirmed: input.confirmed ?? true,
       enabled: true,
+      ...(resolvedExpiresAt !== undefined ? { expiresAt: resolvedExpiresAt } : {}),
     },
   });
 }
@@ -145,6 +167,16 @@ export async function deleteMemory(ctx: AuthContext, memoryId: string) {
   return { deleted: true, id: memoryId };
 }
 
+export async function pruneExpiredMemories(ctx?: AuthContext) {
+  const result = await getDb().memory.deleteMany({
+    where: {
+      ...(ctx ? { tenantId: ctx.tenantId, userId: ctx.userId } : {}),
+      expiresAt: { lte: new Date() },
+    },
+  });
+  return { deletedCount: result.count };
+}
+
 export async function retrieveRelevantMemories(
   ctx: AuthContext,
   query: string,
@@ -153,14 +185,22 @@ export async function retrieveRelevantMemories(
 ) {
   if (!ctx.memoryEnabled) return [];
 
+  const now = new Date();
   const all = await getDb().memory.findMany({
     where: {
       tenantId: ctx.tenantId,
       userId: ctx.userId,
       enabled: true,
-      OR: projectId
-        ? [{ projectId }, { projectId: null }]
-        : [{ projectId: null }],
+      AND: [
+        {
+          OR: projectId
+            ? [{ projectId }, { projectId: null }]
+            : [{ projectId: null }],
+        },
+        {
+          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        },
+      ],
     },
     orderBy: { updatedAt: "desc" },
     take: 50,

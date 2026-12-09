@@ -17,7 +17,9 @@ interface MemoryItem {
 
 export default function MemoryPage() {
   const [memories, setMemories] = useState<MemoryItem[]>([]);
-  const [memoryType, setMemoryType] = useState<"preference" | "project" | "fact">("preference");
+  const [memoryType, setMemoryType] = useState<
+    "preference" | "project" | "fact" | "relationship"
+  >("preference");
   const [key, setKey] = useState("");
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -77,12 +79,17 @@ export default function MemoryPage() {
           <div className="grid gap-3 sm:grid-cols-3">
             <select
               value={memoryType}
-              onChange={(e) => setMemoryType(e.target.value as "preference" | "project" | "fact")}
+              onChange={(e) =>
+                setMemoryType(
+                  e.target.value as "preference" | "project" | "fact" | "relationship",
+                )
+              }
               className="h-10 rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-3 text-xs text-white"
             >
               <option value="preference">Preference</option>
               <option value="project">Project Context</option>
               <option value="fact">Business Fact</option>
+              <option value="relationship">Relationship Context</option>
             </select>
             <input
               required

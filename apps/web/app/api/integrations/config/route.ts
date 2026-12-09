@@ -25,7 +25,17 @@ export const POST = withApiHandler(async (req, { requestId }) => {
   const auth = await requireApiAuth(req);
   const body = await parseValidatedBody(req, SaveIntegrationConfigSchema);
   const saved = await saveWorkspaceIntegrationConfig(auth, requestId, body);
-  return NextResponse.json({ ok: true, config: saved });
+  // Never return decrypted API keys/secrets to the client bundle or browser responses
+  const safeConfig =
+    saved && typeof saved === "object"
+      ? Object.fromEntries(
+          Object.entries(saved as Record<string, unknown>).filter(
+            ([k]) =>
+              !["apiKey", "basicAuth", "clientId", "clientSecret"].includes(k),
+          ),
+        )
+      : saved;
+  return NextResponse.json({ ok: true, config: safeConfig });
 });
 
 export const PATCH = withApiHandler(async (req, { requestId }) => {

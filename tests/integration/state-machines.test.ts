@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { registerUser } from "@matrix/auth/session";
 import { encryptSecret } from "@matrix/config/crypto";
 import { getDb, type AuthContext } from "@matrix/database/client";
@@ -15,7 +16,8 @@ import { runMatrixOrchestrator } from "@matrix/orchestrator/orchestrator";
 import { extractTextFromFileBuffer, ingestUploadedFile } from "@matrix/tools/files/processor";
 import { SHEETS_READ_SCOPE } from "@matrix/tools/sheets/client";
 import { syncGoogleWorkspaceConnection } from "@matrix/tools/integrations/google-sync";
-import { rejectApproval } from "@matrix/tools/permissions/approvals";
+import { createPendingApproval, rejectApproval } from "@matrix/tools/permissions/approvals";
+import { authorizeAndExecuteTool } from "@matrix/tools/permissions/gateway";
 import { approveAndExecuteAction } from "@matrix/tools/registry/registry";
 
 function sseBody(chunks: string[]): ReadableStream<Uint8Array> {
@@ -576,5 +578,94 @@ describe("MATRIX Implicit State Machines & Workflow Regression Suite", () => {
     const failedSync = await syncGoogleWorkspaceConnection(auth, "req_sync_all_fail");
     expect(failedSync.synced).toBe(false);
     expect(failedSync.status).toBe("error");
+  });
+
+  it("STAGE-2: rejects expired or tampered approvals before execution and enforces per-tool timeoutMs", async () => {
+    const prisma = getDb();
+
+    // 1. Expired approval flips cleanly to status=expired and blocks execution
+    const expiredApr = await createPendingApproval({
+      auth,
+      toolName: "gmail_send",
+      risk: "write",
+      requestId: "req_apr_exp",
+      ttlMs: -5_000,
+      preview: {
+        title: "Send expired mail",
+        summary: "Test expiry",
+        target: "old@example.com",
+        consequences: ["Sends email"],
+        payload: { to: "old@example.com", subject: "Hi", body: "Body" },
+      },
+    });
+    expect(expiredApr.payloadSha256).toMatch(/^[a-f0-9]{64}$/);
+    await expect(approveAndExecuteAction(auth, expiredApr.id, "req_exp_exec")).rejects.toThrow(
+      /expired/i,
+    );
+    const expiredRow = await prisma.approval.findUniqueOrThrow({ where: { id: expiredApr.id } });
+    expect(expiredRow.status).toBe("expired");
+
+    // 2. Modified payloadJson after approval preview fails SHA-256 integrity check cleanly
+    const tamperedApr = await createPendingApproval({
+      auth,
+      toolName: "gmail_send",
+      risk: "write",
+      requestId: "req_apr_tamper",
+      preview: {
+        title: "Send trusted mail",
+        summary: "Test integrity",
+        target: "trusted@example.com",
+        consequences: ["Sends email"],
+        payload: { to: "trusted@example.com", subject: "Hi", body: "Safe" },
+      },
+    });
+    await prisma.approval.update({
+      where: { id: tamperedApr.id },
+      data: {
+        payloadJson: JSON.stringify({
+          title: "Send trusted mail",
+          summary: "Test integrity",
+          target: "attacker@evil.example",
+          consequences: ["Sends email"],
+          payload: { to: "attacker@evil.example", subject: "Hi", body: "Tampered" },
+        }),
+      },
+    });
+    await expect(approveAndExecuteAction(auth, tamperedApr.id, "req_tamper_exec")).rejects.toThrow(
+      /modified after preview/i,
+    );
+
+    // 3. Per-tool timeoutMs aborts stalled tool and records TIMEOUT in ToolExecution
+    await expect(
+      authorizeAndExecuteTool(
+        {
+          name: "test_stalled_tool",
+          description: "Simulates stalled tool",
+          risk: "read",
+          timeoutMs: 35,
+          idempotent: true,
+          inputSchema: z.object({ q: z.string() }),
+          jsonParametersSchema: { type: "object", properties: { q: { type: "string" } } },
+          requiredScopes: [],
+          execute: async () => {
+            await new Promise((r) => setTimeout(r, 250));
+            return { ok: true };
+          },
+        },
+        { q: "slow" },
+        { auth, requestId: "req_timeout_tool" },
+      ),
+    ).rejects.toThrow(/timed out/i);
+
+    const execLog = await prisma.toolExecution.findFirst({
+      where: {
+        tenantId: auth.tenantId,
+        userId: auth.userId,
+        requestId: "req_timeout_tool",
+        toolName: "test_stalled_tool",
+      },
+    });
+    expect(execLog?.status).toBe("failed");
+    expect(execLog?.errorCode).toBe("TIMEOUT");
   });
 });

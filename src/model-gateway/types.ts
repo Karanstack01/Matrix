@@ -48,6 +48,8 @@ export interface ModelToolCall {
   id: string;
   name: string;
   arguments: unknown;
+  /** Preserved for Gemini 2.5+/3 multi-turn tool calling (`thoughtSignature` part field). */
+  thoughtSignature?: string;
 }
 
 export interface ModelResponse {

@@ -47,11 +47,15 @@ export function assertSafeExternalUrl(rawUrl: string): URL {
     });
   }
 
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (
     host === "localhost" ||
+    host === "0.0.0.0" ||
     host === "127.0.0.1" ||
     host === "::1" ||
+    host === "::" ||
+    host === "metadata.google.internal" ||
+    host.endsWith(".localhost") ||
     host.endsWith(".local") ||
     host.endsWith(".internal")
   ) {
@@ -61,17 +65,20 @@ export function assertSafeExternalUrl(rawUrl: string): URL {
     });
   }
 
-  if (net.isIP(host)) {
+  const normalizedIp = host.startsWith("::ffff:") ? host.slice(7) : host;
+  if (net.isIP(normalizedIp)) {
     if (
-      host.startsWith("10.") ||
-      host.startsWith("127.") ||
-      host.startsWith("169.254.") ||
-      host.startsWith("192.168.") ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-      host === "::1" ||
-      host.startsWith("fc") ||
-      host.startsWith("fd") ||
-      host.startsWith("fe80")
+      normalizedIp === "0.0.0.0" ||
+      normalizedIp.startsWith("10.") ||
+      normalizedIp.startsWith("127.") ||
+      normalizedIp.startsWith("169.254.") ||
+      normalizedIp.startsWith("192.168.") ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(normalizedIp) ||
+      normalizedIp === "::1" ||
+      normalizedIp === "::" ||
+      normalizedIp.startsWith("fc") ||
+      normalizedIp.startsWith("fd") ||
+      normalizedIp.startsWith("fe80")
     ) {
       throw new MatrixError({
         code: "POLICY_BLOCKED",

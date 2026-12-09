@@ -4,9 +4,46 @@ import {
   extractFlowApprovalMetadata,
   syncWorkflowRunApprovalOutcome,
 } from "../../flows/approval-sync";
+import {
+  extractMissionApprovalMetadata,
+  syncMissionStepApprovalOutcome,
+} from "../../missions/approval-sync";
 import { recordAuditLog } from "../../observability/audit";
 import { MatrixError } from "../../shared/errors";
 import type { ToolActionPreview, ToolRisk } from "../registry/types";
+
+export const DEFAULT_APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;
+
+export function computeApprovalPayloadHash(payloadJson: string): string {
+  return crypto.createHash("sha256").update(payloadJson, "utf8").digest("hex");
+}
+
+export function inspectApprovalIntegrity(record: {
+  payloadJson: string;
+  payloadSha256?: string | null;
+  expiresAt?: Date | null;
+}): { valid: true } | { valid: false; reason: "expired" | "tampered"; message: string } {
+  if (record.expiresAt && record.expiresAt.getTime() <= Date.now()) {
+    return {
+      valid: false,
+      reason: "expired",
+      message: "Approval has expired. Please queue a fresh confirmation.",
+    };
+  }
+  if (record.payloadSha256) {
+    const actual = computeApprovalPayloadHash(record.payloadJson);
+    const aBuf = Buffer.from(actual, "utf8");
+    const eBuf = Buffer.from(record.payloadSha256, "utf8");
+    if (aBuf.length !== eBuf.length || !crypto.timingSafeEqual(aBuf, eBuf)) {
+      return {
+        valid: false,
+        reason: "tampered",
+        message: "Approval arguments were modified after preview; execution blocked.",
+      };
+    }
+  }
+  return { valid: true };
+}
 
 export async function createPendingApproval(params: {
   auth: AuthContext;
@@ -15,8 +52,12 @@ export async function createPendingApproval(params: {
   risk: Extract<ToolRisk, "write" | "destructive">;
   preview: ToolActionPreview;
   requestId: string;
+  ttlMs?: number;
 }) {
   const idempotencyKey = `apr_${crypto.randomBytes(12).toString("hex")}`;
+  const payloadJson = JSON.stringify(params.preview);
+  const payloadSha256 = computeApprovalPayloadHash(payloadJson);
+  const expiresAt = new Date(Date.now() + (params.ttlMs ?? DEFAULT_APPROVAL_TTL_MS));
   const approval = await getDb().approval.create({
     data: {
       tenantId: params.auth.tenantId,
@@ -27,8 +68,10 @@ export async function createPendingApproval(params: {
       status: "pending",
       previewTitle: params.preview.title,
       previewSummary: params.preview.summary,
-      payloadJson: JSON.stringify(params.preview),
+      payloadJson,
+      payloadSha256,
       idempotencyKey,
+      expiresAt,
     },
   });
 
@@ -43,6 +86,7 @@ export async function createPendingApproval(params: {
       toolName: params.toolName,
       risk: params.risk,
       target: params.preview.target,
+      expiresAt: expiresAt.toISOString(),
     },
   });
 
@@ -51,7 +95,7 @@ export async function createPendingApproval(params: {
 
 export async function listApprovals(
   ctx: AuthContext,
-  status?: "pending" | "approved" | "rejected" | "executed" | "failed",
+  status?: "pending" | "approved" | "rejected" | "executed" | "failed" | "expired",
 ) {
   return getDb().approval.findMany({
     where: {
@@ -81,6 +125,7 @@ export async function rejectApproval(
   }
 
   const flowMeta = extractFlowApprovalMetadata(record.payloadJson);
+  const missionMeta = extractMissionApprovalMetadata(record.payloadJson);
   const claimed = await prisma.approval.updateMany({
     where: {
       id: approvalId,
@@ -109,6 +154,16 @@ export async function rejectApproval(
       flowRunId: flowMeta.flowRunId,
       flowId: flowMeta.flowId,
       flowNodeId: flowMeta.flowNodeId,
+      approvalId,
+      outcome: "rejected",
+    });
+  }
+  if (missionMeta?.missionId && missionMeta?.missionStepId) {
+    await syncMissionStepApprovalOutcome({
+      tenantId: ctx.tenantId,
+      userId: ctx.userId,
+      missionId: missionMeta.missionId,
+      missionStepId: missionMeta.missionStepId,
       approvalId,
       outcome: "rejected",
     });

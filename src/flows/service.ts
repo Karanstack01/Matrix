@@ -7,6 +7,7 @@ import {
 } from "../config/crypto";
 import { assertTenantOwnership, getDb, type AuthContext } from "../database/client";
 import { recordAuditLog } from "../observability/audit";
+import { extractFlowScheduleConfig } from "./schedule";
 import { getFlowTemplate, FLOW_TEMPLATES } from "./templates";
 import {
   extractFlowFormConfig,
@@ -27,6 +28,10 @@ export interface SanitizedFlowDTO {
   nodes: FlowNode[];
   edges: FlowEdge[];
   viewport: FlowViewport;
+  scheduleEnabled: boolean;
+  scheduleCron: string | null;
+  scheduleTimezone: string | null;
+  nextScheduledRunAt: string | null;
   lastRunAt: string | null;
   lastRunStatus: string | null;
   createdAt: string;
@@ -51,6 +56,10 @@ export function sanitizeFlowRecord(flow: {
   nodesJson: string;
   edgesJson: string;
   viewportJson: string | null;
+  scheduleEnabled?: boolean;
+  scheduleCron?: string | null;
+  scheduleTimezone?: string | null;
+  nextScheduledRunAt?: Date | null;
   lastRunAt: Date | null;
   lastRunStatus: string | null;
   createdAt: Date;
@@ -88,6 +97,10 @@ export function sanitizeFlowRecord(flow: {
     nodes,
     edges,
     viewport,
+    scheduleEnabled: Boolean(flow.scheduleEnabled),
+    scheduleCron: flow.scheduleCron ?? null,
+    scheduleTimezone: flow.scheduleTimezone ?? null,
+    nextScheduledRunAt: flow.nextScheduledRunAt ? flow.nextScheduledRunAt.toISOString() : null,
     lastRunAt: flow.lastRunAt ? flow.lastRunAt.toISOString() : null,
     lastRunStatus: flow.lastRunStatus,
     createdAt: flow.createdAt.toISOString(),
@@ -135,6 +148,7 @@ export async function createAutomationFlow(
 
   const hasForm = Boolean(extractFlowFormConfig(nodes));
   const formSlug = hasForm ? generateUniqueFormSlug(finalName) : null;
+  const schedCfg = extractFlowScheduleConfig(nodes);
   const rawWebhookToken = generateRandomToken(24);
   const encryptedToken = JSON.stringify(encryptSecret(rawWebhookToken));
 
@@ -150,6 +164,10 @@ export async function createAutomationFlow(
       nodesJson: JSON.stringify(nodes),
       edgesJson: JSON.stringify(edges),
       viewportJson: JSON.stringify(viewport),
+      scheduleEnabled: schedCfg.scheduleEnabled,
+      scheduleCron: schedCfg.scheduleCron,
+      scheduleTimezone: schedCfg.scheduleTimezone,
+      nextScheduledRunAt: schedCfg.nextScheduledRunAt,
     },
   });
 

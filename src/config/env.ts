@@ -81,6 +81,7 @@ const envSchema = z.object({
   OTEL_EXPORTER_OTLP_ENDPOINT: optString,
   SENTRY_DSN: optString,
   ENCRYPTION_KEY: optString,
+  CRON_SECRET: optString,
   MATRIX_ALLOW_MOCK_PROVIDER: optBool,
 });
 

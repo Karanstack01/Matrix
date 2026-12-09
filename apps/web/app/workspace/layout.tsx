@@ -17,6 +17,7 @@ import {
   LogOut,
   Mail,
   Menu,
+  MessageCircle,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -98,6 +99,15 @@ const NAV_ITEMS: NavItem[] = [
     title: "Gmail Intelligence",
     subtitle: "Thread triage, unanswered alerts, untrusted quarantine & gated replies",
     icon: <Mail size={16} />,
+  },
+  {
+    group: "TOOLS",
+    label: "WhatsApp",
+    shortLabel: "WhatsApp",
+    href: "/workspace/whatsapp",
+    title: "WhatsApp Command Center",
+    subtitle: "Perisclaw-style Linked Device QR bridge, full chat control & AI auto-pilot",
+    icon: <MessageCircle size={16} />,
   },
   {
     group: "TOOLS",

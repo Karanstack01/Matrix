@@ -9,12 +9,15 @@ import { hashPassword, verifyPassword } from "@matrix/auth/password";
 import { getDb } from "@matrix/database/client";
 import { recordAuditLog } from "@matrix/observability/audit";
 import { MatrixError } from "@matrix/shared/errors";
+import { QuietHoursSchema, isValidIanaTimeZone } from "@matrix/tasks/service";
 
 const AccountPatchSchema = z.object({
   name: z.string().min(2).max(80).optional(),
   language: z.enum(["en", "hinglish"]).optional(),
   memoryEnabled: z.boolean().optional(),
   retentionDays: z.number().int().min(7).max(3650).optional(),
+  timezone: z.string().max(80).nullable().optional(),
+  quietHours: QuietHoursSchema.nullable().optional(),
   workspaceName: z.string().min(2).max(100).optional(),
   currentPassword: z.string().min(1).optional(),
   newPassword: z.string().min(8).max(128).optional(),
@@ -23,6 +26,12 @@ const AccountPatchSchema = z.object({
 export const PATCH = withApiHandler(async (req, { requestId }) => {
   const auth = await requireApiAuth(req);
   const body = await parseValidatedBody(req, AccountPatchSchema);
+  if (body.timezone && !isValidIanaTimeZone(body.timezone)) {
+    throw new MatrixError({
+      code: "VALIDATION_ERROR",
+      message: `Invalid IANA timezone "${body.timezone}". Example: "Asia/Kolkata" or "UTC".`,
+    });
+  }
   const prisma = getDb();
 
   let passwordHashUpdate: string | undefined;
@@ -53,6 +62,10 @@ export const PATCH = withApiHandler(async (req, { requestId }) => {
       ...(body.language !== undefined ? { language: body.language } : {}),
       ...(body.memoryEnabled !== undefined ? { memoryEnabled: body.memoryEnabled } : {}),
       ...(body.retentionDays !== undefined ? { retentionDays: body.retentionDays } : {}),
+      ...(body.timezone !== undefined ? { timezone: body.timezone } : {}),
+      ...(body.quietHours !== undefined
+        ? { quietHoursJson: body.quietHours ? JSON.stringify(body.quietHours) : null }
+        : {}),
       ...(passwordHashUpdate ? { passwordHash: passwordHashUpdate } : {}),
     },
     select: {
@@ -63,6 +76,8 @@ export const PATCH = withApiHandler(async (req, { requestId }) => {
       language: true,
       memoryEnabled: true,
       retentionDays: true,
+      timezone: true,
+      quietHoursJson: true,
       createdAt: true,
     },
   });

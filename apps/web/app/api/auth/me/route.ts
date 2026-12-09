@@ -14,6 +14,8 @@ export const GET = withApiHandler(async (req) => {
       language: true,
       memoryEnabled: true,
       retentionDays: true,
+      timezone: true,
+      quietHoursJson: true,
       createdAt: true,
     },
   });

@@ -24,6 +24,7 @@ import {
   readGoogleSheetRange,
   SHEETS_WRITE_SCOPE,
 } from "@matrix/tools/sheets/client";
+import * as waWebGateway from "@matrix/tools/whatsapp/web-gateway";
 
 function makeReq(
   url: string,
@@ -695,5 +696,240 @@ describe("MATRIX Flow Studio E2E Automation, Form/Sheet/AI/Email & Security", ()
       { params: Promise.resolve({ id: docStep!.output.fileId! }) },
     );
     expect(otherDl.status).toBe(403);
+  });
+
+  it("delivers signed PDF via action_whatsapp with Approval Gate -> WhatsApp Web dispatch -> completed run, and supports auto_send", async () => {
+    // 1. Verify NL Flow synthesis recognizes WhatsApp requests
+    const synthRes = await flowGeneratePost(
+      makeReq(
+        "http://localhost:3000/api/flows/generate",
+        "POST",
+        {
+          prompt: "Generate a PDF proposal from form input and send it via WhatsApp",
+        },
+        cookieA,
+      ),
+    );
+    expect(synthRes.status).toBe(200);
+    const synthJson = (await synthRes.json()) as {
+      generated: { nodes: Array<{ type: string }> };
+    };
+    const synthTypes = synthJson.generated.nodes.map((n) => n.type);
+    expect(synthTypes).toContain("action_document");
+    expect(synthTypes).toContain("action_whatsapp");
+
+    // 2. Create Manual -> PDF Document -> WhatsApp Web (Approval Gate)
+    const createRes = await flowsPost(
+      makeReq(
+        "http://localhost:3000/api/flows",
+        "POST",
+        {
+          name: "Quote PDF -> WhatsApp",
+          nodes: [
+            {
+              id: "n_trig",
+              type: "trigger_manual",
+              label: "Manual Quote",
+              position: { x: 80, y: 120 },
+              config: {
+                samplePayload: { name: "Karan", phone: "9876543210", company: "Matrix Mill" },
+              },
+            },
+            {
+              id: "n_doc",
+              type: "action_document",
+              label: "Generate Quote PDF",
+              position: { x: 340, y: 120 },
+              config: {
+                docType: "proposal",
+                outputFormat: "pdf",
+                generationMode: "structured_template",
+                titleTemplate: "Quote for {{trigger.company}}",
+                objectiveTemplate: "Prepared for {{trigger.name}}",
+                saveToFiles: true,
+              },
+            },
+            {
+              id: "n_wa",
+              type: "action_whatsapp",
+              label: "WhatsApp Quote",
+              position: { x: 600, y: 120 },
+              config: {
+                waMode: "document",
+                waDeliveryMode: "approval_queue",
+                waAllowUnattendedSend: false,
+                waRecipientTemplate: "{{trigger.phone}}",
+                waTextTemplate: "Hi {{trigger.name}}, your {{doc.filename}} PDF is ready.",
+                waFileUrlTemplate: "{{doc.publicDownloadUrl}}",
+                waFilenameTemplate: "{{doc.filename}}",
+              },
+            },
+          ],
+          edges: [
+            { id: "e1", source: "n_trig", target: "n_doc" },
+            { id: "e2", source: "n_doc", target: "n_wa" },
+          ],
+        },
+        cookieA,
+      ),
+    );
+    expect(createRes.status).toBe(201);
+    const { flow } = (await createRes.json()) as { flow: { id: string } };
+
+    const runRes = await flowRunPost(
+      makeReq(`http://localhost:3000/api/flows/${flow.id}/run`, "POST", {}, cookieA),
+      { params: Promise.resolve({ id: flow.id }) },
+    );
+    expect(runRes.status).toBe(201);
+    const runJson = (await runRes.json()) as {
+      run: { id: string; status: string };
+      steps: Array<{
+        nodeId: string;
+        status: string;
+        output: {
+          fileId?: string;
+          downloadUrl?: string;
+          publicDownloadUrl?: string;
+          approvalId?: string;
+          recipient?: string;
+        };
+      }>;
+    };
+    expect(runJson.run.status).toBe("waiting_approval");
+
+    const docStep = runJson.steps.find((s) => s.nodeId === "n_doc")!;
+    expect(docStep.output.fileId).toBeTruthy();
+    expect(docStep.output.publicDownloadUrl).toMatch(/^https?:\/\/.*\/api\/files\/.*\/download\?token=/);
+
+    // Verify signed publicDownloadUrl works WITHOUT session cookie
+    const tokenDl = await fileDownloadGet(
+      makeReq(docStep.output.publicDownloadUrl!, "GET"),
+      { params: Promise.resolve({ id: docStep.output.fileId! }) },
+    );
+    expect(tokenDl.status).toBe(200);
+    expect(tokenDl.headers.get("content-type")).toBe("application/pdf");
+    const pdfBuf = Buffer.from(await tokenDl.arrayBuffer());
+    expect(pdfBuf.subarray(0, 4).toString("ascii")).toBe("%PDF");
+
+    // Verify tampered HMAC token is rejected cleanly with 403
+    const badDl = await fileDownloadGet(
+      makeReq(
+        `http://localhost:3000${docStep.output.downloadUrl ?? `/api/files/${docStep.output.fileId}/download`}?token=tampered.sig`,
+        "GET",
+      ),
+      { params: Promise.resolve({ id: docStep.output.fileId! }) },
+    );
+    expect(badDl.status).toBe(403);
+
+    const waStep = runJson.steps.find((s) => s.nodeId === "n_wa")!;
+    expect(waStep.status).toBe("waiting_approval");
+    expect(waStep.output.recipient).toBe("919876543210");
+    expect(waStep.output.approvalId).toBeTruthy();
+
+    // Approve queued WhatsApp dispatch -> calls sendWhatsAppWebText with signed fileUrl
+    const sentPayloads: Array<{ to: string; text: string }> = [];
+    vi.spyOn(waWebGateway, "sendWhatsAppWebText").mockImplementation(
+      async (_auth, input) => {
+        sentPayloads.push({ to: input.to, text: input.text });
+        return {
+          success: true,
+          waMessageId: `wamid.flow_${sentPayloads.length}`,
+          chatJid: `${input.to}@s.whatsapp.net`,
+          sentAt: new Date().toISOString(),
+        };
+      },
+    );
+
+    const approveRes = await actionApprovePost(
+      makeReq(
+        `http://localhost:3000/api/actions/${waStep.output.approvalId}/approve`,
+        "POST",
+        {},
+        cookieA,
+      ),
+      { params: Promise.resolve({ id: waStep.output.approvalId! }) },
+    );
+    expect(approveRes.status).toBe(200);
+    expect(sentPayloads.length).toBe(1);
+    expect(sentPayloads[0]?.to).toBe("919876543210");
+    expect(sentPayloads[0]?.text).toContain("?token=");
+
+    // Confirm WorkflowRun flipped from waiting_approval -> completed
+    const runsAfterRes = await flowRunsGet(
+      makeReq(`http://localhost:3000/api/flows/${flow.id}/runs`, "GET", undefined, cookieA),
+      { params: Promise.resolve({ id: flow.id }) },
+    );
+    const runsAfterJson = (await runsAfterRes.json()) as {
+      runs: Array<{ id: string; status: string }>;
+    };
+    expect(runsAfterJson.runs.find((r) => r.id === runJson.run.id)?.status).toBe("completed");
+
+    // 3. Test auto_send with allowUnattendedSend=true dispatches immediately without approval queue
+    const patchAuto = await flowPatch(
+      makeReq(
+        `http://localhost:3000/api/flows/${flow.id}`,
+        "PATCH",
+        {
+          nodes: [
+            {
+              id: "n_trig",
+              type: "trigger_manual",
+              label: "Manual Quote",
+              position: { x: 80, y: 120 },
+              config: { samplePayload: { name: "Karan", phone: "9876543210", company: "Matrix Mill" } },
+            },
+            {
+              id: "n_doc",
+              type: "action_document",
+              label: "Generate Quote PDF",
+              position: { x: 340, y: 120 },
+              config: {
+                docType: "proposal",
+                outputFormat: "pdf",
+                generationMode: "structured_template",
+                titleTemplate: "Quote for {{trigger.company}}",
+                saveToFiles: true,
+              },
+            },
+            {
+              id: "n_wa",
+              type: "action_whatsapp",
+              label: "WhatsApp Auto",
+              position: { x: 600, y: 120 },
+              config: {
+                waMode: "document",
+                waDeliveryMode: "auto_send",
+                waAllowUnattendedSend: true,
+                waRecipientTemplate: "{{trigger.phone}}",
+                waTextTemplate: "Hi {{trigger.name}}, quote attached.",
+                waFileUrlTemplate: "{{doc.publicDownloadUrl}}",
+                waFilenameTemplate: "{{doc.filename}}",
+              },
+            },
+          ],
+          edges: [
+            { id: "e1", source: "n_trig", target: "n_doc" },
+            { id: "e2", source: "n_doc", target: "n_wa" },
+          ],
+        },
+        cookieA,
+      ),
+      { params: Promise.resolve({ id: flow.id }) },
+    );
+    expect(patchAuto.status).toBe(200);
+
+    const autoRunRes = await flowRunPost(
+      makeReq(`http://localhost:3000/api/flows/${flow.id}/run`, "POST", {}, cookieA),
+      { params: Promise.resolve({ id: flow.id }) },
+    );
+    expect(autoRunRes.status).toBe(201);
+    const autoRunJson = (await autoRunRes.json()) as {
+      run: { status: string };
+      steps: Array<{ nodeId: string; status: string }>;
+    };
+    expect(autoRunJson.run.status).toBe("completed");
+    expect(autoRunJson.steps.find((s) => s.nodeId === "n_wa")?.status).toBe("completed");
+    expect(sentPayloads.length).toBe(2);
+    expect(sentPayloads[1]?.text).toContain("?token=");
   });
 });
