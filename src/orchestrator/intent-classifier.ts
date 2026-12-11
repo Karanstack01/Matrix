@@ -133,32 +133,121 @@ export function classifyIntentDeterministically(
   let risk: IntentClassification["risk"] = "low";
   let isSeparableMultiAgent = false;
 
+  const hasBriefingOrMeetingPrepIntent =
+    /\b(morning briefing|prepare my briefing|daily briefing|what needs my attention|prepare me for .* meeting|meeting brief|brief for my \d{1,2}\s*(?:am|pm)?\s*(?:call|meeting))\b/i.test(
+      lower,
+    );
+  const hasCrossSourceSearchIntent =
+    /\b(search everywhere|search across|find the message where|find where we agreed|what did we decide after|which vendor promised|find the latest proposal)\b/i.test(
+      lower,
+    );
+  const hasSkillIntent =
+    /\b(save (?:this )?(?:as a )?(?:skill|playbook)|create (?:a )?(?:skill|playbook)|list skills|my skills|my playbooks|whenever i ask for .* use this format)\b/i.test(
+      lower,
+    );
+  const hasMemoryIntent =
+    /\b(remember that|save preference|always write|when i say .* use|forget (?:my )?(?:old )?(?:preference|memory|rule)|what do you remember|list memories)\b/i.test(
+      lower,
+    );
+  const hasCommitmentOrReminderIntent =
+    /\b(what (?:do i need to|should i) reply to|pending replies|scan commitments?|my commitments?|what did i promise|remind me|set (?:a )?reminder|my reminders?|pending tasks?|list tasks?|add (?:a )?task|create (?:a )?task)\b/i.test(
+      lower,
+    );
+  const hasMissionIntent =
+    /\b(multi[- ]?step mission|create (?:a )?mission|launch (?:a )?mission|follow up .* until|get (?:the )?signed agreement)\b/i.test(
+      lower,
+    );
+
   const hasEmailRef = /@(?:email|gmail|mail)\b/i.test(lower);
   const hasCalendarRef = /@(?:calendar|meetings?|schedule|events?)\b/i.test(lower);
   const hasDriveRef = /@(?:drive|gdrive|docs?|sheets?)\b/i.test(lower);
   const hasWhatsAppRef = /@(?:whatsapp|wa)\b/i.test(lower);
 
   const hasWhatsAppIntent =
-    hasWhatsAppRef ||
-    /\b(whatsapp|wa chats?|whatsapp chats?|whatsapp messages?|whatsapp groups?|unread whatsapp|reply on whatsapp|send (?:a )?(?:whatsapp|wa)|archive .* whatsapp|pin .* whatsapp)\b/i.test(
-      lower,
-    );
+    !hasMemoryIntent &&
+    (hasWhatsAppRef ||
+      /\b(whatsapp|wa chats?|whatsapp chats?|whatsapp messages?|whatsapp groups?|unread whatsapp|reply on whatsapp|send (?:a )?(?:whatsapp|wa)|archive .* whatsapp|pin .* whatsapp)\b/i.test(
+        lower,
+      ));
 
   const hasEmailIntent =
-    hasEmailRef ||
-    /\b(gmail|e-?mails?|mails?|inbox|unread|unanswered|awaiting reply|sent mail|mail from|email from|emails from|reply to .* (?:email|mail|thread|message)|draft .* (?:email|mail|reply)|check .* messages)\b/i.test(
-      lower,
-    );
+    !hasMemoryIntent &&
+    (hasEmailRef ||
+      /\b(gmail|e-?mails?|mails?|inbox|unread|unanswered|awaiting reply|sent mail|mail from|email from|emails from|reply to .* (?:email|mail|thread|message)|draft .* (?:email|mail|reply)|check .* messages)\b/i.test(
+        lower,
+      ));
   const hasCalendarIntent =
-    hasCalendarRef ||
-    /\b(calendar|schedule|meetings?|events?|appointments?|standups?|huddles?|overlaps?|focus time|slots?|rsvp|agenda|free time|am i free|am i busy|book (?:a )?(?:meeting|call|slot)|reschedule|postpone|move (?:the |my )?(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)\s+)?(?:meeting|call|event|sync|appointment|standup)|cancel (?:the |my )?(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)\s+)?(?:meeting|call|event|sync|appointment|standup)|set up (?:a )?(?:meeting|call|sync)|call with [a-z]|(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)\s+)sync)\b/i.test(
-      lower,
-    );
+    !hasMemoryIntent &&
+    (hasCalendarRef ||
+      /\b(calendar|schedule|meetings?|events?|appointments?|standups?|huddles?|overlaps?|focus time|slots?|rsvp|agenda|free time|am i free|am i busy|book (?:a )?(?:meeting|call|slot)|reschedule|postpone|move (?:the |my )?(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)\s+)?(?:meeting|call|event|sync|appointment|standup)|cancel (?:the |my )?(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)\s+)?(?:meeting|call|event|sync|appointment|standup)|set up (?:a )?(?:meeting|call|sync)|call with [a-z]|(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)\s+)sync)\b/i.test(
+        lower,
+      ));
   const hasDriveIntent =
-    hasDriveRef ||
-    /\b(google drive|my drive|drive files?|gdrive|in drive|from drive|to drive|search drive|google docs?|google sheets?|spreadsheets?)\b/i.test(
-      lower,
-    );
+    !hasMemoryIntent &&
+    (hasDriveRef ||
+      /\b(google drive|my drive|drive files?|gdrive|in drive|from drive|to drive|search drive|google docs?|google sheets?|spreadsheets?)\b/i.test(
+        lower,
+      ));
+
+  if (hasBriefingOrMeetingPrepIntent) {
+    taskType = "planning";
+    specialistAgent = options?.explicitAgent ?? "operations";
+    freshness = "live";
+    if (/\b(meeting|call)\b/i.test(lower)) {
+      tools.add("meeting_brief");
+    } else {
+      tools.add("today_briefing");
+    }
+  } else if (hasCrossSourceSearchIntent) {
+    taskType = "research";
+    specialistAgent = options?.explicitAgent ?? "research";
+    freshness = "live";
+    tools.add("search_everything");
+  } else if (hasSkillIntent) {
+    taskType = "planning";
+    specialistAgent = options?.explicitAgent ?? "operations";
+    freshness = "live";
+    if (/\b(list|my skills|my playbooks)\b/i.test(lower)) {
+      tools.add("skill_list");
+    } else {
+      tools.add("skill_save");
+    }
+  } else if (hasMemoryIntent) {
+    taskType = "planning";
+    specialistAgent = options?.explicitAgent ?? "general";
+    freshness = "live";
+    if (/\bforget\b/i.test(lower)) {
+      tools.add("memory_list");
+      tools.add("memory_forget");
+    } else if (/\b(remember|save|always write|when i say)\b/i.test(lower)) {
+      tools.add("memory_save");
+    } else {
+      tools.add("memory_list");
+    }
+  } else if (hasCommitmentOrReminderIntent) {
+    taskType = "planning";
+    specialistAgent = options?.explicitAgent ?? "operations";
+    freshness = "live";
+    if (/\b(reply to|pending replies|commitments?|what did i promise)\b/i.test(lower)) {
+      tools.add("task_detect_commitments");
+      tools.add("task_list");
+    } else if (/\bremind/i.test(lower)) {
+      tools.add("reminder_list");
+      tools.add("reminder_schedule");
+    } else if (/\b(add|create|new)\b/i.test(lower)) {
+      tools.add("task_list");
+      tools.add("task_create");
+    } else {
+      tools.add("task_list");
+      tools.add("reminder_list");
+    }
+  } else if (hasMissionIntent) {
+    taskType = "planning";
+    specialistAgent = options?.explicitAgent ?? "operations";
+    freshness = "live";
+    tools.add("mission_status");
+    tools.add("mission_create");
+  }
 
   if (hasEmailIntent || hasCalendarIntent || hasDriveIntent || hasWhatsAppIntent) {
     freshness = "live";
@@ -167,7 +256,20 @@ export function classifyIntentDeterministically(
         taskType = "customer_support";
         specialistAgent = options?.explicitAgent ?? "operations";
       }
-      if (/\b(send|reply|message|text)\b/i.test(lower) && !/\b(unread|read|check|list|search|show|find)\b/i.test(lower)) {
+      if (/\b(summarize|summary|briefing|decisions?|action items?)\b/i.test(lower)) {
+        tools.add("whatsapp_web_list_chats");
+        tools.add("whatsapp_web_summarize_chat");
+      } else if (
+        /\b(send|share)\b/i.test(lower) &&
+        /\b(file|doc|document|pdf|proposal|attachment|report)\b/i.test(lower)
+      ) {
+        tools.add("whatsapp_web_list_chats");
+        tools.add("whatsapp_web_send_document");
+        risk = "high";
+      } else if (
+        /\b(send|reply|message|text)\b/i.test(lower) &&
+        !/\b(unread|read|check|list|search|show|find)\b/i.test(lower)
+      ) {
         tools.add("whatsapp_web_list_chats");
         tools.add("whatsapp_web_send");
         risk = "high";
@@ -264,20 +366,8 @@ export function classifyIntentDeterministically(
     if (/\bcompetitors?|intelligence\b/i.test(lower)) {
       isSeparableMultiAgent = true;
     }
-  } else if (/\b(remind me|set (?:a )?reminder|my reminders?|pending tasks?|list tasks?|add (?:a )?task|create (?:a )?task)\b/i.test(lower)) {
-    taskType = "planning";
-    specialistAgent = options?.explicitAgent ?? "operations";
-    freshness = "live";
-    if (/\bremind/i.test(lower)) {
-      tools.add("reminder_list");
-      tools.add("reminder_schedule");
-    } else if (/\b(add|create|new)\b/i.test(lower)) {
-      tools.add("task_list");
-      tools.add("task_create");
-    } else {
-      tools.add("task_list");
-      tools.add("reminder_list");
-    }
+  } else if (hasMemoryIntent || hasCommitmentOrReminderIntent || hasMissionIntent) {
+    // Already populated above without getting shadowed by secondary channel keywords.
   } else if (/\b(cash flow|cashflow|gross margin|net profit|break[- ]?even|working capital|dso|dpo|receivable|payable|financial)\b/i.test(lower)) {
     taskType = "finance";
     specialistAgent = options?.explicitAgent ?? "finance";

@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
-import { ArrowUpRight, LockKeyhole, Sparkles } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { ArrowUpRight, LockKeyhole, Moon, Sparkles, Sun } from "lucide-react";
 import { MatrixLogo } from "@/components/Brand";
 
 export default function LoginPage() {
   const router = useRouter();
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -15,6 +16,33 @@ export default function LoginPage() {
   const [workspaceName, setWorkspaceName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("matrix-theme");
+      const initial =
+        saved === "light" || saved === "dark"
+          ? saved
+          : document.documentElement.dataset.theme === "light"
+            ? "light"
+            : "dark";
+      setTheme(initial);
+      document.documentElement.dataset.theme = initial;
+    } catch {
+      document.documentElement.dataset.theme = "dark";
+    }
+  }, []);
+
+  const toggleTheme = () => {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem("matrix-theme", next);
+    } catch {
+      // Ignore storage failures
+    }
+  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -52,18 +80,29 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="matrix-grid-bg flex min-h-screen flex-col justify-between bg-[#080c09] px-6 py-8 text-[#eef4ec]">
-      <div className="mx-auto flex w-full max-w-5xl items-center justify-between">
+    <div className="matrix-workspace-root matrix-grid-bg flex min-h-screen flex-col justify-between bg-[#080c09] px-6 py-8 text-[#eef4ec]">
+      <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-4">
         <MatrixLogo href="/" />
-        <Link
-          href="/"
-          className="text-xs font-semibold text-[#a8b5a9] hover:text-[#c6f879]"
-        >
-          Back to landing page
-        </Link>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2c3d2f] bg-[#121a14] px-3 text-xs font-bold text-[#dce7da] transition hover:border-[#c6f879]"
+          >
+            {theme === "dark" ? <Sun size={13} className="text-[#c6f879]" /> : <Moon size={13} />}
+            <span>{theme === "dark" ? "Light" : "Dark"}</span>
+          </button>
+          <Link
+            href="/"
+            className="text-xs font-semibold text-[#a8b5a9] hover:text-[#c6f879]"
+          >
+            Back to landing page
+          </Link>
+        </div>
       </div>
 
-      <div className="mx-auto my-10 w-full max-w-md rounded-2xl border border-[#2a3b2d] bg-[#101711] p-8 shadow-2xl">
+      <div className="matrix-glass-card mx-auto my-10 w-full max-w-md rounded-2xl border border-[#2a3b2d] bg-[#101711] p-8 shadow-2xl">
         <div className="font-mono-label flex items-center gap-2 text-[10px] tracking-[0.14em] text-[#c6f879] uppercase">
           <LockKeyhole size={12} /> Server-Enforced Session
         </div>

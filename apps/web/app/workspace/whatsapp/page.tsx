@@ -17,17 +17,21 @@ import {
   Check,
   CheckCheck,
   CheckCircle2,
+  CheckSquare,
   Cpu,
+  FileText,
   Globe,
   KeyRound,
   Lock,
   LogOut,
   Mail,
   MessageCircle,
+  Paperclip,
   Pin,
   Plus,
   QrCode,
   RefreshCw,
+  Reply,
   Search,
   Send,
   ShieldCheck,
@@ -110,6 +114,28 @@ interface PendingWaApproval {
   previewTitle: string;
   previewSummary: string;
   createdAt: string;
+}
+
+interface WaSummaryResult {
+  chatJid: string;
+  chatName: string;
+  messageCount: number;
+  summary: string;
+  keyDecisions: string[];
+  unresolvedQuestions: string[];
+  extractedCommitments: Array<{
+    title: string;
+    dueText?: string;
+    owner: "self" | "counterparty";
+  }>;
+  proposedTaskIds: string[];
+}
+
+interface WorkspaceFileOption {
+  id: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
 }
 
 const AVATAR_PALETTE = [
@@ -297,6 +323,14 @@ export default function WhatsAppWebWorkspacePage() {
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [draftingAi, setDraftingAi] = useState(false);
+  const [replyTarget, setReplyTarget] = useState<WaMessageItem | null>(null);
+  const [summaryData, setSummaryData] = useState<WaSummaryResult | null>(null);
+  const [summarizing, setSummarizing] = useState(false);
+  const [showFilePicker, setShowFilePicker] = useState(false);
+  const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFileOption[]>([]);
+  const [selectedFileId, setSelectedFileId] = useState("");
+  const [fileCaption, setFileCaption] = useState("");
+  const [sendingFile, setSendingFile] = useState(false);
 
   const [dmPolicy, setDmPolicy] = useState<WaWebPolicy["dmPolicy"]>("self_only");
   const [groupPolicy, setGroupPolicy] = useState<WaWebPolicy["groupPolicy"]>("off");
@@ -374,6 +408,12 @@ export default function WhatsAppWebWorkspacePage() {
   useEffect(() => {
     loadSessionAndChats().catch(() => undefined);
   }, [loadSessionAndChats]);
+
+  useEffect(() => {
+    setReplyTarget(null);
+    setSummaryData(null);
+    setShowFilePicker(false);
+  }, [selectedJid]);
 
   useEffect(() => {
     if (isConnected && selectedJid) {
@@ -552,6 +592,10 @@ export default function WhatsAppWebWorkspacePage() {
           mode: "send",
           to: target,
           text: textToSend.trim(),
+          quotedWaMessageId:
+            replyTarget && replyTarget.chatJid === target
+              ? replyTarget.waMessageId
+              : undefined,
           confirmSend: true,
         }),
       });
@@ -568,6 +612,7 @@ export default function WhatsAppWebWorkspacePage() {
         return;
       }
       setComposerText("");
+      setReplyTarget(null);
       setShowNewChatInput(false);
       if (d.chatJid) setSelectedJid(d.chatJid);
       await Promise.all([
@@ -620,6 +665,100 @@ export default function WhatsAppWebWorkspacePage() {
       setComposerText(d.draftText);
     } finally {
       setDraftingAi(false);
+    }
+  };
+
+  const handleSummarizeChat = async () => {
+    if (!selectedJid) return;
+    setSummarizing(true);
+    setStatusBanner(null);
+    try {
+      const res = await fetch("/api/whatsapp/web/chats", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "ai_summarize",
+          chatJid: selectedJid,
+          limit: 60,
+          proposeTasks: true,
+        }),
+      });
+      const d = (await res.json()) as WaSummaryResult & {
+        error?: { message?: string };
+      };
+      if (!res.ok || !d.summary) {
+        setStatusBanner({
+          text: d.error?.message || "Failed to summarize WhatsApp thread.",
+          tone: "error",
+        });
+        return;
+      }
+      setSummaryData(d);
+    } finally {
+      setSummarizing(false);
+    }
+  };
+
+  const handleToggleFilePicker = async () => {
+    const nextOpen = !showFilePicker;
+    setShowFilePicker(nextOpen);
+    if (!nextOpen) return;
+    try {
+      const res = await fetch("/api/files", { cache: "no-store" });
+      if (!res.ok) return;
+      const d = (await res.json()) as { files?: WorkspaceFileOption[] };
+      const list = d.files ?? [];
+      setWorkspaceFiles(list);
+      if (list.length > 0 && !selectedFileId) {
+        setSelectedFileId(list[0]!.id);
+      }
+    } catch {
+      // ignore fetch error; user sees empty state
+    }
+  };
+
+  const handleSendSelectedFile = async () => {
+    const target = selectedJid || newChatTarget.trim();
+    if (!target || !selectedFileId) return;
+    setSendingFile(true);
+    setStatusBanner(null);
+    try {
+      const res = await fetch("/api/whatsapp/web/chats", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "send_document",
+          to: target,
+          fileId: selectedFileId,
+          caption: fileCaption.trim() || undefined,
+          confirmSend: true,
+        }),
+      });
+      const d = (await res.json()) as {
+        success?: boolean;
+        chatJid?: string;
+        fileName?: string;
+        error?: { message?: string };
+      };
+      if (!res.ok || !d.success) {
+        setStatusBanner({
+          text: d.error?.message || "Failed to send workspace file.",
+          tone: "error",
+        });
+        return;
+      }
+      setShowFilePicker(false);
+      setFileCaption("");
+      setStatusBanner({
+        text: `Sent "${d.fileName || "document"}" via WhatsApp.`,
+        tone: "ok",
+      });
+      await Promise.all([
+        loadSessionAndChats(),
+        loadThread(d.chatJid || target),
+      ]);
+    } finally {
+      setSendingFile(false);
     }
   };
 
@@ -1230,6 +1369,16 @@ export default function WhatsAppWebWorkspacePage() {
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
+                        onClick={handleSummarizeChat}
+                        disabled={busy || summarizing}
+                        title="Summarize thread, extract decisions, open questions & save proposed tasks"
+                        className="inline-flex h-7 items-center gap-1 rounded-full border border-[#00a884]/40 bg-[#00a884]/10 px-2.5 text-[11px] font-semibold text-[#00a884] hover:opacity-85 disabled:opacity-45"
+                      >
+                        <FileText size={12} />{" "}
+                        {summarizing ? "Summarizing..." : "AI Summary"}
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => handleManageChat("mark_read")}
                         disabled={busy}
                         className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium hover:opacity-80"
@@ -1317,6 +1466,107 @@ export default function WhatsAppWebWorkspacePage() {
                     </div>
                   )}
 
+                  {summaryData && summaryData.chatJid === selectedJid && (
+                    <div
+                      className="wa-topbar border-b px-4 py-3 text-xs"
+                      style={{ borderColor: "var(--wa-border)" }}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-1.5 font-bold text-[#00a884]">
+                          <FileText size={14} />
+                          <span>
+                            MATRIX Thread Intelligence ({summaryData.messageCount}{" "}
+                            messages)
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSummaryData(null)}
+                          className="rounded p-0.5 hover:opacity-75"
+                          title="Close summary"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                      <p className="mt-1.5 whitespace-pre-wrap text-[12px] leading-relaxed">
+                        {summaryData.summary}
+                      </p>
+                      {(summaryData.keyDecisions.length > 0 ||
+                        summaryData.unresolvedQuestions.length > 0 ||
+                        summaryData.extractedCommitments.length > 0) && (
+                        <div className="mt-2.5 grid gap-2 sm:grid-cols-3">
+                          {summaryData.keyDecisions.length > 0 && (
+                            <div
+                              className="rounded-lg border p-2"
+                              style={{ borderColor: "var(--wa-border)" }}
+                            >
+                              <div className="mb-1 text-[10px] font-bold uppercase tracking-wider text-[#00a884]">
+                                Decisions ({summaryData.keyDecisions.length})
+                              </div>
+                              <ul className="space-y-1 text-[11px]">
+                                {summaryData.keyDecisions.slice(0, 4).map((d, idx) => (
+                                  <li key={idx} className="truncate" title={d}>
+                                    • {d}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {summaryData.unresolvedQuestions.length > 0 && (
+                            <div
+                              className="rounded-lg border p-2"
+                              style={{ borderColor: "var(--wa-border)" }}
+                            >
+                              <div className="mb-1 text-[10px] font-bold uppercase tracking-wider text-amber-500">
+                                Open Questions (
+                                {summaryData.unresolvedQuestions.length})
+                              </div>
+                              <ul className="space-y-1 text-[11px]">
+                                {summaryData.unresolvedQuestions
+                                  .slice(0, 4)
+                                  .map((q, idx) => (
+                                    <li key={idx} className="truncate" title={q}>
+                                      ? {q}
+                                    </li>
+                                  ))}
+                              </ul>
+                            </div>
+                          )}
+                          {summaryData.extractedCommitments.length > 0 && (
+                            <div
+                              className="rounded-lg border p-2"
+                              style={{ borderColor: "var(--wa-border)" }}
+                            >
+                              <div className="mb-1 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#00a884]">
+                                <CheckSquare size={11} /> Commitments (
+                                {summaryData.extractedCommitments.length})
+                              </div>
+                              <ul className="space-y-1 text-[11px]">
+                                {summaryData.extractedCommitments
+                                  .slice(0, 4)
+                                  .map((c, idx) => (
+                                    <li key={idx} className="truncate" title={c.title}>
+                                      [{c.owner}] {c.title}
+                                      {c.dueText ? ` (${c.dueText})` : ""}
+                                    </li>
+                                  ))}
+                              </ul>
+                              {summaryData.proposedTaskIds.length > 0 && (
+                                <div
+                                  className="mt-1 text-[10px]"
+                                  style={{ color: "var(--wa-muted)" }}
+                                >
+                                  {summaryData.proposedTaskIds.length} saved as
+                                  proposed tasks
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <div className="wa-wallpaper min-h-0 flex-1 space-y-2 overflow-y-auto px-4 py-4 sm:px-8">
                     {messages.length === 0 ? (
                       <div className="wa-bubble-in mx-auto my-12 max-w-md rounded-xl p-4 text-center text-xs shadow-sm">
@@ -1355,6 +1605,15 @@ export default function WhatsAppWebWorkspacePage() {
                               className="mt-1 flex items-center justify-end gap-1.5 text-[10px]"
                               style={{ color: "var(--wa-bubble-meta)" }}
                             >
+                              <button
+                                type="button"
+                                onClick={() => setReplyTarget(m)}
+                                title="Quote reply to this message"
+                                className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 opacity-70 hover:bg-[#00a884]/15 hover:text-[#00a884] hover:opacity-100"
+                              >
+                                <Reply size={11} />
+                                <span>Reply</span>
+                              </button>
                               {m.aiHandled && (
                                 <span className="rounded bg-[#00a884]/20 px-1.5 py-0.5 text-[9px] font-bold text-[#00a884]">
                                   MATRIX AI
@@ -1423,6 +1682,124 @@ export default function WhatsAppWebWorkspacePage() {
                       >
                         <Globe size={11} className="text-[#00a884]" /> Search Web
                       </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          sendMessageText(
+                            selectedJid,
+                            "Give me my morning executive briefing across unread important emails, today's calendar events, and pending tasks",
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 hover:opacity-80"
+                        style={{ borderColor: "var(--wa-border)" }}
+                      >
+                        <Sparkles size={11} className="text-[#00a884]" /> Morning
+                        Briefing
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          sendMessageText(
+                            selectedJid,
+                            "Summarize unread WhatsApp chats and tell me who is waiting for my reply",
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 hover:opacity-80"
+                        style={{ borderColor: "var(--wa-border)" }}
+                      >
+                        <CheckSquare size={11} className="text-[#00a884]" /> Pending
+                        Replies
+                      </button>
+                    </div>
+                  )}
+
+                  {replyTarget && replyTarget.chatJid === selectedJid && (
+                    <div
+                      className="wa-topbar flex items-center justify-between gap-2 border-t px-4 py-1.5 text-xs"
+                      style={{ borderColor: "var(--wa-border)" }}
+                    >
+                      <div className="min-w-0 flex-1 border-l-4 border-[#00a884] pl-2.5">
+                        <div className="text-[10px] font-bold text-[#00a884]">
+                          Replying to{" "}
+                          {replyTarget.fromMe
+                            ? "Yourself"
+                            : replyTarget.senderName ||
+                              replyTarget.senderJid ||
+                              "Contact"}
+                        </div>
+                        <div
+                          className="truncate text-[11px]"
+                          style={{ color: "var(--wa-muted)" }}
+                        >
+                          {replyTarget.bodyText}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setReplyTarget(null)}
+                        className="rounded p-1 hover:opacity-75"
+                        title="Cancel reply"
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  )}
+
+                  {showFilePicker && (
+                    <div
+                      className="wa-topbar flex flex-wrap items-center gap-2 border-t px-4 py-2 text-xs"
+                      style={{ borderColor: "var(--wa-border)" }}
+                    >
+                      <FileText size={14} className="shrink-0 text-[#00a884]" />
+                      {workspaceFiles.length === 0 ? (
+                        <span
+                          className="flex-1 text-[11px]"
+                          style={{ color: "var(--wa-muted)" }}
+                        >
+                          No uploaded files in MATRIX Files yet. Ask MATRIX in
+                          Self-Chat or upload a file in Workspace Files first.
+                        </span>
+                      ) : (
+                        <>
+                          <select
+                            value={selectedFileId}
+                            onChange={(e) => setSelectedFileId(e.target.value)}
+                            className="wa-composer-input h-8 max-w-xs rounded-lg px-2.5 text-xs"
+                          >
+                            {workspaceFiles.map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.originalName} ({Math.max(1, Math.round(f.sizeBytes / 1024))} KB)
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="text"
+                            value={fileCaption}
+                            onChange={(e) => setFileCaption(e.target.value)}
+                            placeholder="Optional caption..."
+                            className="wa-composer-input h-8 min-w-[140px] flex-1 rounded-lg px-2.5 text-xs"
+                          />
+                          <button
+                            type="button"
+                            disabled={sendingFile || !selectedFileId}
+                            onClick={handleSendSelectedFile}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#00a884] px-3 text-xs font-bold text-white hover:opacity-90 disabled:opacity-45"
+                          >
+                            <Send size={12} />{" "}
+                            {sendingFile ? "Sending..." : "Send File"}
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowFilePicker(false)}
+                        className="rounded p-1 hover:opacity-75"
+                        title="Close file picker"
+                      >
+                        <X size={13} />
+                      </button>
                     </div>
                   )}
 
@@ -1442,6 +1819,15 @@ export default function WhatsAppWebWorkspacePage() {
                       <span className="hidden sm:inline">
                         {draftingAi ? "Drafting..." : "AI Draft"}
                       </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleFilePicker}
+                      title="Attach & send a document from MATRIX Files"
+                      className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border hover:opacity-85"
+                      style={{ borderColor: "var(--wa-border)" }}
+                    >
+                      <Paperclip size={15} className="text-[#00a884]" />
                     </button>
                     <textarea
                       rows={1}

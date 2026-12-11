@@ -1272,6 +1272,77 @@ async function startSocketForUser(params: {
         continue;
       }
 
+      let effectiveBodyText = saved.bodyText;
+      if (
+        (effectiveBodyText === "[Voice Note]" || effectiveBodyText === "[Audio]") &&
+        type === "notify"
+      ) {
+        try {
+          const owner = await getDb().user.findUnique({
+            where: { id: params.userId },
+            select: {
+              id: true,
+              email: true,
+              name: true,
+              role: true,
+              language: true,
+              memoryEnabled: true,
+            },
+          });
+          if (owner) {
+            const { transcribeWhatsAppAudioMessage } = await import("./voice");
+            const stt = await transcribeWhatsAppAudioMessage({
+              auth: makeSystemAuthForOwner(owner, params.tenantId),
+              msg,
+            });
+            if (stt.transcript) {
+              effectiveBodyText = stt.transcript;
+              await getDb().whatsAppMessage.updateMany({
+                where: {
+                  tenantId: params.tenantId,
+                  userId: params.userId,
+                  chatJid: saved.chatJid,
+                  waMessageId: saved.waMessageId,
+                },
+                data: { bodyText: `[Voice Transcript]: ${stt.transcript}` },
+              });
+            }
+          }
+        } catch {
+          // Keep placeholder text if audio decryption/STT fails
+        }
+      }
+
+      if (!saved.fromMe) {
+        try {
+          const owner = await getDb().user.findUnique({
+            where: { id: params.userId },
+            select: {
+              id: true,
+              email: true,
+              name: true,
+              role: true,
+              language: true,
+              memoryEnabled: true,
+            },
+          });
+          if (owner) {
+            const { resumeWaitingMissionsForEvent } = await import("../../missions/service");
+            void resumeWaitingMissionsForEvent(
+              makeSystemAuthForOwner(owner, params.tenantId),
+              {
+                eventType: "whatsapp_reply",
+                targetRef: saved.chatJid,
+                summary: effectiveBodyText,
+              },
+              createRequestId(),
+            ).catch(() => undefined);
+          }
+        } catch {
+          // Non-blocking mission wakeup
+        }
+      }
+
       void processInboundAiTurn({
         entry,
         chatJid: saved.chatJid,
@@ -1280,7 +1351,7 @@ async function startSocketForUser(params: {
         senderJid: saved.senderJid,
         senderName: saved.senderName,
         fromMe: saved.fromMe,
-        bodyText: saved.bodyText,
+        bodyText: effectiveBodyText,
       }).catch((err) => {
         logEvent("error", "WhatsApp Web AI inbound bridge error", {
           scopeKey,
@@ -1696,7 +1767,43 @@ export async function sendWhatsAppWebText(
 ) {
   const entry = await getLiveConnectedSocket(auth);
   const targetJid = toWhatsAppJid(input.to);
-  const sent = await entry.sock.sendMessage(targetJid, { text: input.text });
+  let quotedBodyText: string | null = null;
+  let quotedArg:
+    | {
+        key: { remoteJid: string; id: string; fromMe: boolean };
+        message: { conversation: string };
+      }
+    | undefined;
+
+  if (input.quotedWaMessageId?.trim()) {
+    const quotedRow = await getDb().whatsAppMessage.findUnique({
+      where: {
+        tenantId_userId_chatJid_waMessageId: {
+          tenantId: auth.tenantId,
+          userId: auth.userId,
+          chatJid: targetJid,
+          waMessageId: input.quotedWaMessageId.trim(),
+        },
+      },
+    });
+    if (quotedRow) {
+      quotedBodyText = quotedRow.bodyText.slice(0, 260);
+      quotedArg = {
+        key: {
+          remoteJid: targetJid,
+          id: quotedRow.waMessageId,
+          fromMe: quotedRow.fromMe,
+        },
+        message: { conversation: quotedRow.bodyText },
+      };
+    }
+  }
+
+  const sent = await entry.sock.sendMessage(
+    targetJid,
+    { text: input.text },
+    quotedArg ? { quoted: quotedArg } : undefined,
+  );
   const waMessageId = sent?.key?.id || `wa_sent_${Date.now()}`;
   if (input.markAsAiReply) {
     entry.outgoingAiMessageIds.add(waMessageId);
@@ -1725,12 +1832,14 @@ export async function sendWhatsAppWebText(
       direction: "outbound",
       messageType: "text",
       bodyText: input.text,
+      quotedBodyText,
       status: "sent",
       aiHandled: Boolean(input.markAsAiReply),
       timestamp: now,
     },
     update: {
       bodyText: input.text,
+      quotedBodyText,
       status: "sent",
     },
   });

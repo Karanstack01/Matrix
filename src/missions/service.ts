@@ -14,6 +14,7 @@ export const MISSION_STATUSES = [
   "awaiting_approval",
   "queued",
   "running",
+  "waiting",
   "paused",
   "blocked",
   "completed",
@@ -26,6 +27,8 @@ export const CreateMissionStepSchema = z.object({
   instruction: z.string().trim().min(1).max(2000),
   toolName: z.string().trim().min(1).max(100).optional(),
   toolInput: z.record(z.unknown()).optional(),
+  waitConditionType: z.enum(["whatsapp_reply", "gmail_reply", "time"]).optional(),
+  waitTargetRef: z.string().trim().max(200).optional(),
 });
 
 export const CreateMissionSchema = z.object({
@@ -94,6 +97,8 @@ export async function createMission(
         dependsOnStepId: prevStepId,
         toolName: s.toolName ?? null,
         toolInputJson: s.toolInput ? JSON.stringify(s.toolInput) : null,
+        waitConditionType: s.waitConditionType ?? null,
+        waitTargetRef: s.waitTargetRef ?? null,
         requiresApproval,
         status: "pending",
         idempotencyKey: `mstep_${mission.id}_${i + 1}_${crypto.randomBytes(5).toString("hex")}`,
@@ -298,6 +303,42 @@ export async function runOrResumeMission(
       return getMission(ctx, mission.id);
     }
 
+    if (step.status === "waiting_event") {
+      await prisma.mission.update({
+        where: { id: mission.id },
+        data: { status: "waiting" },
+      });
+      return getMission(ctx, mission.id);
+    }
+
+    if (step.waitConditionType && !step.toolName) {
+      await prisma.missionStep.update({
+        where: { id: step.id },
+        data: { status: "waiting_event", startedAt: new Date() },
+      });
+      await prisma.mission.update({
+        where: { id: mission.id },
+        data: {
+          status: "waiting",
+          progress: Math.round((completedCount / Math.max(mission.steps.length, 1)) * 100),
+        },
+      });
+      await recordAuditLog({
+        tenantId: ctx.tenantId,
+        userId: ctx.userId,
+        requestId,
+        action: "mission.waiting_event",
+        resource: `mission:${mission.id}`,
+        outcome: "success",
+        detail: {
+          stepId: step.id,
+          waitConditionType: step.waitConditionType,
+          waitTargetRef: step.waitTargetRef,
+        },
+      });
+      return getMission(ctx, mission.id);
+    }
+
     await prisma.missionStep.update({
       where: { id: step.id },
       data: {
@@ -460,4 +501,64 @@ export async function runOrResumeMission(
   });
 
   return getMission(ctx, mission.id);
+}
+
+/**
+ * Resumes any tenant-isolated Missions currently waiting on an external reply event
+ * (e.g. inbound WhatsApp chat message or Gmail reply matching waitTargetRef).
+ */
+export async function resumeWaitingMissionsForEvent(
+  ctx: AuthContext,
+  event: {
+    eventType: "whatsapp_reply" | "gmail_reply";
+    targetRef: string;
+    summary: string;
+  },
+  requestId: string,
+): Promise<string[]> {
+  const prisma = getDb();
+  const waitingSteps = await prisma.missionStep.findMany({
+    where: {
+      tenantId: ctx.tenantId,
+      userId: ctx.userId,
+      status: "waiting_event",
+      waitConditionType: event.eventType,
+    },
+    include: { mission: { select: { id: true, status: true } } },
+  });
+
+  const normalizedIncoming = event.targetRef.trim().toLowerCase();
+  const resumedMissionIds: string[] = [];
+
+  for (const step of waitingSteps) {
+    if (step.mission.status === "cancelled" || step.mission.status === "paused") {
+      continue;
+    }
+    const target = (step.waitTargetRef ?? "").trim().toLowerCase();
+    const matches =
+      !target ||
+      normalizedIncoming.includes(target) ||
+      target.includes(normalizedIncoming) ||
+      normalizedIncoming.split("@")[0] === target.split("@")[0];
+    if (!matches) continue;
+
+    await prisma.missionStep.update({
+      where: { id: step.id },
+      data: {
+        status: "completed",
+        outputJson: JSON.stringify({
+          resumedByEvent: event.eventType,
+          targetRef: event.targetRef,
+          summary: event.summary.slice(0, 500),
+          receivedAt: new Date().toISOString(),
+        }),
+        completedAt: new Date(),
+      },
+    });
+
+    await runOrResumeMission(ctx, step.missionId, requestId);
+    resumedMissionIds.push(step.missionId);
+  }
+
+  return resumedMissionIds;
 }

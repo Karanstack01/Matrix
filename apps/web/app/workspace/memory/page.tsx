@@ -73,7 +73,7 @@ export default function MemoryPage() {
       title="Memory Governance"
       subtitle="Inspect, edit, disable, or delete MATRIX-managed user & project memory (secrets blocked)"
     >
-      <div className="mx-auto max-w-5xl space-y-6 p-6">
+      <div className="mx-auto max-w-6xl space-y-6 p-6">
         <form onSubmit={add} className="space-y-3 rounded-xl border border-[#263629] bg-[#101812] p-6">
           <h2 className="text-base font-bold">Add Approved Memory</h2>
           <div className="grid gap-3 sm:grid-cols-3">

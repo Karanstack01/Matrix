@@ -442,7 +442,8 @@ html[data-theme="light"] .matrix-workspace-root .matrix-brand-dot {
 html[data-theme="light"] .matrix-workspace-root [class*="bg-[#08"],
 html[data-theme="light"] .matrix-workspace-root [class*="bg-[#0b11"],
 html[data-theme="light"] .matrix-workspace-root [class*="bg-[#0b10"],
-html[data-theme="light"] .matrix-workspace-root [class*="bg-[#0c13"] {
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#0c13"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#0f"] {
   background-color: rgba(236, 242, 234, 0.88) !important;
 }
 
@@ -480,6 +481,7 @@ html[data-theme="light"] .matrix-workspace-root [class*="bg-[#15"],
 html[data-theme="light"] .matrix-workspace-root [class*="bg-[#16"],
 html[data-theme="light"] .matrix-workspace-root [class*="bg-[#17"],
 html[data-theme="light"] .matrix-workspace-root [class*="bg-[#18"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#19"],
 html[data-theme="light"] .matrix-workspace-root [class*="bg-[#1a"],
 html[data-theme="light"] .matrix-workspace-root [class*="bg-[#1b"],
 html[data-theme="light"] .matrix-workspace-root [class*="bg-[#1c"],
@@ -502,6 +504,7 @@ html[data-theme="light"] .matrix-workspace-root .bg-\[\#0b120d\] {
 
 /* Active pills, Glass selection tiles & user chat message bubbles */
 html[data-theme="light"] .matrix-workspace-root [class*="bg-[#21"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-[#22"],
 html[data-theme="light"] .matrix-workspace-root [class*="bg-[#23"],
 html[data-theme="light"] .matrix-workspace-root [class*="bg-[#24"],
 html[data-theme="light"] .matrix-workspace-root [class*="bg-[#25"],
@@ -618,15 +621,26 @@ html[data-theme="light"] .matrix-workspace-root .text-\[\#e0ebe0\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#dbe9d9\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#dce7da\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#dce8da\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#d7e8d6\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#d6efc5\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#d6e4d5\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#d5e0d3\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#d3e2d0\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#d2dbd1\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#cfe0cf\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#cde1cc\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#cad8ca\],
-html[data-theme="light"] .matrix-workspace-root .text-\[\#c0cbc0\] {
+html[data-theme="light"] .matrix-workspace-root .text-\[\#c0cbc0\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#b8ceb6\] {
   color: #111a13 !important;
+}
+
+/* Preserve white initials & icons on saturated avatar / WhatsApp action buttons in Light Mode */
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#00a884\].text-white,
+html[data-theme="light"] .matrix-workspace-root .bg-\[\#00a884\] .text-white,
+html[data-theme="light"] .matrix-workspace-root [style*="background-color"].text-white,
+html[data-theme="light"] .matrix-workspace-root .wa-shell [style*="background-color"].text-white {
+  color: #ffffff !important;
 }
 
 /* Muted Text (WCAG AA on #f8faf6 and #e4ede2) */
@@ -660,6 +674,8 @@ html[data-theme="light"] .matrix-workspace-root .text-\[\#92a596\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#91a795\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#91a595\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#8ea592\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#8ca38e\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#8ca090\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#879d8c\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#869c8a\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#849b88\],
@@ -687,6 +703,7 @@ html[data-theme="light"] .matrix-workspace-root .text-\[\#6f8573\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#6f8373\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#6e8473\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#6d8272\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#6d8070\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#667a69\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#4a7650\] {
   color: #364d3a !important;
@@ -697,6 +714,7 @@ html[data-theme="light"] .matrix-workspace-root .text-\[\#c6f879\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#c5f197\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#b8ed91\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#a5cd91\],
+html[data-theme="light"] .matrix-workspace-root .text-\[\#9dff3c\],
 html[data-theme="light"] .matrix-workspace-root .text-\[\#9dcf8b\] {
   color: #164d21 !important;
 }
@@ -729,8 +747,13 @@ html[data-theme="light"] .matrix-workspace-root input::placeholder,
 html[data-theme="light"] .matrix-workspace-root textarea::placeholder {
   color: #5b725e !important;
 }
-html[data-theme="light"] .matrix-workspace-root [class*="bg-amber-950"] {
+html[data-theme="light"] .matrix-workspace-root [class*="bg-amber-950"],
+html[data-theme="light"] .matrix-workspace-root [class*="bg-amber-900"] {
   background-color: rgba(254, 243, 199, 0.92) !important;
+}
+html:not([data-theme="light"]) select option {
+  background-color: #0e1510;
+  color: #eef4ec;
 }
 html[data-theme="light"] .matrix-workspace-root [class*="bg-emerald-950"] {
   background-color: rgba(209, 250, 229, 0.9) !important;

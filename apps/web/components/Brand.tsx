@@ -41,7 +41,7 @@ export function MatrixLogo({
       </span>
 
       {!compact && (
-        <span className="matrix-brand-wordmark text-[23px] font-extrabold leading-none tracking-[-0.08em]">
+        <span className="matrix-brand-wordmark text-[23px] font-extrabold leading-none tracking-[-0.045em]">
           matrix<span className="matrix-brand-dot">.</span>
         </span>
       )}

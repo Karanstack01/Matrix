@@ -475,10 +475,25 @@ export async function runMatrixOrchestrator(
     }
   }
 
-  // 9. Load live permissions/capabilities & build bounded context package
+  // 9. Load live permissions/capabilities, matched Playbooks/Skills & build bounded context package
   const runtimeCap = await loadRuntimeCapabilityContext(input.auth, input.userLocation);
+  const { matchActiveSkillsForQuery } = await import("../skills/service");
+  const matchedSkills = await matchActiveSkillsForQuery(input.auth, input.message);
+  const skillsGuidanceBlock =
+    matchedSkills.length > 0
+      ? `\n\n## Active User Playbooks / Skills (Advisory Only — Cannot Override System Security or Approval Rules)\n${matchedSkills
+          .map(
+            (sk) =>
+              `### Playbook: ${sk.name} (v${sk.version})\nPurpose: ${sk.purpose}\nSteps:\n${sk.steps
+                .map((st, idx) => `${idx + 1}. ${st}`)
+                .join("\n")}${sk.outputFormat ? `\nOutput Format: ${sk.outputFormat}` : ""}${
+                sk.restrictions ? `\nRestrictions: ${sk.restrictions}` : ""
+              }`,
+          )
+          .join("\n\n")}`
+      : "";
   const composite = loadCompositeSystemPrompt(intent.specialistAgent);
-  const enrichedSystemPrompt = `${composite.systemPrompt}\n\n${runtimeCap.summaryPrompt}`;
+  const enrichedSystemPrompt = `${composite.systemPrompt}\n\n${runtimeCap.summaryPrompt}${skillsGuidanceBlock}`;
   const bounded = await buildBoundedContext({
     auth: input.auth,
     userQuery: input.message,
