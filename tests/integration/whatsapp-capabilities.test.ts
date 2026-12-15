@@ -6,6 +6,12 @@ import { POST as waChatsPost } from "@/app/api/whatsapp/web/chats/route";
 import { SESSION_COOKIE_NAME } from "@matrix/auth/session";
 import { getDb, type AuthContext } from "@matrix/database/client";
 import { classifyIntentDeterministically } from "@matrix/orchestrator/intent-classifier";
+import {
+  formatFinalAssistantResponse,
+  formatHumanDateTimeRange,
+  sanitizePublicResponseText,
+} from "@matrix/orchestrator/formatter";
+import { parseWhatsAppApprovalCommand } from "@matrix/tools/whatsapp/web-policy";
 import { authorizeAndExecuteTool } from "@matrix/tools/permissions/gateway";
 import { getRegisteredTool } from "@matrix/tools/registry/registry";
 import { sendDocumentOrFileViaWhatsApp } from "@matrix/tools/whatsapp/intelligence";
@@ -327,5 +333,83 @@ describe("WhatsApp Intelligence, Document Dispatch & MCP Integration", () => {
     };
     expect(deniedJson.error?.code).toBe(-32003);
     expect(deniedJson.error?.message).toMatch(/permission denied/i);
+  });
+
+  it("formats dates cleanly without UTC bugs/IDs/placeholders and differentiates WhatsApp vs Web responses", () => {
+    // 1. +05:30 ISO must render in IST human time, never raw ISO or wrong "(UTC)"
+    const humanRange = formatHumanDateTimeRange(
+      "2026-12-15T12:30:00+05:30",
+      "2026-12-15T13:00:00+05:30",
+      "UTC",
+    );
+    expect(humanRange).toContain("IST");
+    expect(humanRange).not.toContain("UTC");
+    expect(humanRange).not.toContain("2026-12-15T12:30:00");
+
+    // 2. Sanitizer strips internal IDs & placeholder brackets while preserving Markdown URLs
+    const cleaned = sanitizePublicResponseText(
+      "[Approval Required] Meeting set for [Insert Name] (ID: cmxo960r21ufmlwq0wjft76r4). Reference [Google Docs](https://docs.google.com/document/d/1).",
+    );
+    expect(cleaned).not.toContain("cmxo960r21ufmlwq0wjft76r4");
+    expect(cleaned).not.toContain("[Approval Required]");
+    expect(cleaned).not.toContain("[Insert Name]");
+    expect(cleaned).toContain("[Google Docs](https://docs.google.com/document/d/1)");
+
+    // 3. Channel formatting: WhatsApp concise YES/NO without IDs vs Website detailed Markdown
+    const intent = classifyIntentDeterministically(
+      "Can you reply for me on my behalf to tusar",
+      { sourceChannel: "whatsapp" },
+    );
+    expect(intent.suggestedTools).toContain("whatsapp_web_list_chats");
+    expect(intent.suggestedTools).toContain("whatsapp_web_send");
+
+    const waFormatted = formatFinalAssistantResponse({
+      intent,
+      rawText: "## Reply Draft\nHey Tusar, sharing the update now.",
+      channel: "whatsapp",
+      pendingApprovals: [
+        {
+          id: "cmxo960r21ufmlwq0wjft76r4",
+          previewTitle: "Create calendar event: Meeting: Karan & Ishan",
+          previewSummary: humanRange,
+        },
+      ],
+      disclosures: [],
+      citations: [],
+    });
+    expect(waFormatted).toContain("Reply *YES* to confirm or *NO* to cancel.");
+    expect(waFormatted).not.toContain("cmxo960r21ufmlwq0wjft76r4");
+    expect(waFormatted).toContain("*Reply Draft*");
+
+    const webFormatted = formatFinalAssistantResponse({
+      intent,
+      rawText: "## Reply Draft\nHey Tusar, sharing the detailed breakdown.",
+      channel: "web",
+      pendingApprovals: [
+        {
+          id: "cmxo960r21ufmlwq0wjft76r4",
+          previewTitle: "Create calendar event: Meeting: Karan & Ishan",
+          previewSummary: humanRange,
+        },
+      ],
+      disclosures: [],
+      citations: [],
+    });
+    expect(webFormatted).toContain("### Confirmation Required Before Execution");
+    expect(webFormatted).not.toContain("cmxo960r21ufmlwq0wjft76r4");
+
+    // 4. Natural WhatsApp approval commands work alongside explicit IDs
+    expect(parseWhatsAppApprovalCommand("YES")).toEqual({
+      action: "approve",
+      approvalId: "latest",
+    });
+    expect(parseWhatsAppApprovalCommand("no")).toEqual({
+      action: "reject",
+      approvalId: "latest",
+    });
+    expect(parseWhatsAppApprovalCommand("YES 2")).toEqual({
+      action: "approve",
+      approvalId: "index:2",
+    });
   });
 });

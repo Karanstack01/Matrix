@@ -56,7 +56,11 @@ const HINGLISH_MARKERS =
 
 export function classifyIntentDeterministically(
   query: string,
-  options?: { explicitAgent?: SpecialistAgentId; hasFileAttachments?: boolean },
+  options?: {
+    explicitAgent?: SpecialistAgentId;
+    hasFileAttachments?: boolean;
+    sourceChannel?: "web" | "whatsapp";
+  },
 ): IntentClassification {
   const q = query.trim();
   const lower = q.toLowerCase();
@@ -163,19 +167,24 @@ export function classifyIntentDeterministically(
   const hasDriveRef = /@(?:drive|gdrive|docs?|sheets?)\b/i.test(lower);
   const hasWhatsAppRef = /@(?:whatsapp|wa)\b/i.test(lower);
 
+  const hasEmailIntent =
+    !hasMemoryIntent &&
+    (hasEmailRef ||
+      /\b(gmail|e-?mails?|mails?|inbox|unread|unanswered|awaiting reply|sent mail|mail from|email from|emails from|reply to .* (?:email|mail|thread)|draft .* (?:email|mail)|check .* (?:email|mail))\b/i.test(
+        lower,
+      ));
+
   const hasWhatsAppIntent =
     !hasMemoryIntent &&
     (hasWhatsAppRef ||
       /\b(whatsapp|wa chats?|whatsapp chats?|whatsapp messages?|whatsapp groups?|unread whatsapp|reply on whatsapp|send (?:a )?(?:whatsapp|wa)|archive .* whatsapp|pin .* whatsapp)\b/i.test(
         lower,
-      ));
-
-  const hasEmailIntent =
-    !hasMemoryIntent &&
-    (hasEmailRef ||
-      /\b(gmail|e-?mails?|mails?|inbox|unread|unanswered|awaiting reply|sent mail|mail from|email from|emails from|reply to .* (?:email|mail|thread|message)|draft .* (?:email|mail|reply)|check .* messages)\b/i.test(
-        lower,
-      ));
+      ) ||
+      (options?.sourceChannel === "whatsapp" &&
+        !hasEmailIntent &&
+        /\b(reply(?:ing)? (?:for me|on my behalf|to)\b|message to\b|unread chats?|pending replies)\b/i.test(
+          lower,
+        )));
   const hasCalendarIntent =
     !hasMemoryIntent &&
     (hasCalendarRef ||
@@ -271,6 +280,7 @@ export function classifyIntentDeterministically(
         !/\b(unread|read|check|list|search|show|find)\b/i.test(lower)
       ) {
         tools.add("whatsapp_web_list_chats");
+        tools.add("whatsapp_web_read_chat");
         tools.add("whatsapp_web_send");
         risk = "high";
       } else if (/\b(archive|unarchive|pin|unpin|mute|unmute|mark read|mark as read)\b/i.test(lower)) {

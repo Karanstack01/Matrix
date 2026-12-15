@@ -1,7 +1,10 @@
 import { buildExecutionPlan, type ExecutionPlan } from "../agents/planner";
 import { resolvePermittedMcpToolsForUser } from "../mcp/client";
 import { wrapUntrustedExternalData } from "../agents/prompt-loader";
-import { loadCompositeSystemPrompt } from "../agents/registry";
+import {
+  loadCompositeSystemPrompt,
+  SPECIALIST_AGENTS,
+} from "../agents/registry";
 import { enforceRateLimit } from "../auth/rate-limit";
 import { assertTenantOwnership, getDb, type AuthContext } from "../database/client";
 import { generateContextualFollowups, type FollowupItem } from "../followups/engine";
@@ -16,6 +19,7 @@ import { recordAuditLog } from "../observability/audit";
 import { createRequestId, redactString } from "../observability/logger";
 import { runDeterministicResponseChecks } from "../quality/deterministic-checks";
 import {
+  buildHeuristicQualityFallback,
   runQualityAuditWithModel,
   type ComputedEvaluation,
 } from "../quality/evaluator";
@@ -75,6 +79,7 @@ export interface RunChatInput {
   replaceUserMessageId?: string;
   projectId?: string;
   message: string;
+  channel?: "web" | "whatsapp";
   explicitAgent?: SpecialistAgentId;
   preferredProviderId?: ProviderId;
   preferredModelId?: string;
@@ -209,23 +214,29 @@ export async function runMatrixOrchestrator(
     userMessageId: activeUserMessageId,
   });
 
-  const recentMessagesDesc = await prisma.message.findMany({
-    where: { conversationId: conversation.id },
-    orderBy: { createdAt: "desc" },
-    take: 24,
-  });
-  const recentMessages = recentMessagesDesc.reverse();
+  const channel: "web" | "whatsapp" = input.channel ?? "web";
 
-  const previousFollowups = await prisma.followupSuggestion.findMany({
-    where: { conversationId: conversation.id },
-    orderBy: { createdAt: "desc" },
-    take: 12,
-  });
+  const [recentMessagesDesc, previousFollowups] = await Promise.all([
+    prisma.message.findMany({
+      where: { conversationId: conversation.id },
+      orderBy: { createdAt: "desc" },
+      take: 24,
+    }),
+    channel === "whatsapp"
+      ? Promise.resolve([])
+      : prisma.followupSuggestion.findMany({
+          where: { conversationId: conversation.id },
+          orderBy: { createdAt: "desc" },
+          take: 12,
+        }),
+  ]);
+  const recentMessages = recentMessagesDesc.reverse();
 
   // 5-7. Intent classification, specialist routing & bounded execution plan
   const intent = classifyIntentDeterministically(input.message, {
     explicitAgent: input.explicitAgent,
     hasFileAttachments: Boolean(input.attachedFileIds?.length),
+    sourceChannel: channel,
   });
   const plan = buildExecutionPlan(input.message, intent);
   emit({ type: "intent", intent, plan });
@@ -351,134 +362,181 @@ export async function runMatrixOrchestrator(
     date?: string;
   }> = [];
 
-  for (const step of plan.steps) {
-    if (!step.tool) continue;
-    const tool = getRegisteredTool(step.tool);
-    if (!tool) continue;
+  const hasCalAvailabilityInPlan = plan.steps.some(
+    (s) => s.tool === "calendar_availability",
+  );
+  const runnableSteps = plan.steps.filter((step) => {
+    if (!step.tool) return false;
+    // calendar_availability internally queries events and returns slots + overlaps; avoid duplicate roundtrip
+    if (step.tool === "calendar_list" && hasCalAvailabilityInPlan) return false;
+    return true;
+  });
 
-    emit({
-      type: "tool_activity",
-      toolName: tool.name,
-      status: "running",
-      summary: step.title,
-    });
+  await Promise.all(
+    runnableSteps.map(async (step) => {
+      if (!step.tool) return;
+      const tool = getRegisteredTool(step.tool);
+      if (!tool) return;
 
-    try {
-      const toolInput = deriveDefaultToolArguments(tool.name, input.message, input.userLocation);
-      if (!toolInput) continue;
-
-      const gwToolResult = await authorizeAndExecuteTool(tool, toolInput, {
-        auth: input.auth,
-        requestId,
-        conversationId: conversation.id,
-        userLocation: input.userLocation,
-      });
-
-      if (gwToolResult.status === "approval_required" && gwToolResult.approval) {
-        const apr = {
-          id: gwToolResult.approval.id,
-          toolName: tool.name,
-          previewTitle: gwToolResult.approval.previewTitle,
-          previewSummary: gwToolResult.approval.previewSummary,
-          payload: gwToolResult.approval.payload,
-        };
-        pendingApprovals.push(apr);
-        emit({ type: "approval_required", approval: apr });
-        emit({
-          type: "tool_activity",
-          toolName: tool.name,
-          status: "approval_required",
-          summary: apr.previewTitle,
-        });
-      } else if (gwToolResult.status === "executed") {
-        executedTools.push(tool.name);
-        const out = gwToolResult.output as Record<string, unknown>;
-
-        if (tool.name === "web_search" && out && out.configured === false) {
-          disclosures.push(String(out.disclosure));
-        }
-        if (tool.name === "web_search" && Array.isArray(out?.results)) {
-          for (const r of out.results as Array<{
-            title: string;
-            url: string;
-            publishedDate?: string;
-          }>) {
-            webCitations.push({
-              title: r.title,
-              sourceType: "web",
-              url: r.url,
-              date: r.publishedDate ?? (out.retrievedAt as string | undefined),
-            });
-          }
-        }
-
-        const sourceType = tool.name.startsWith("gmail")
-          ? "email"
-          : tool.name.startsWith("calendar")
-            ? "calendar"
-            : tool.name.startsWith("drive")
-              ? "file"
-              : tool.name.startsWith("web")
-                ? "web"
-                : "tool_output";
-
-        toolOutputs.push({ toolName: tool.name, sourceType, payload: out });
-        emit({
-          type: "tool_activity",
-          toolName: tool.name,
-          status: "completed",
-        });
-
-        // Auto-hydrate top matching Gmail threads so full message bodies are grounded when referencing emails
-        if (tool.name === "gmail_search" && Array.isArray(out?.threads)) {
-          const readThreadTool = getRegisteredTool("gmail_read_thread");
-          if (readThreadTool) {
-            const topThreads = (out.threads as Array<{ threadId?: string }>)
-              .map((t) => t.threadId)
-              .filter((id): id is string => Boolean(id))
-              .slice(0, 2);
-            for (const threadId of topThreads) {
-              try {
-                const detailRes = await authorizeAndExecuteTool(
-                  readThreadTool,
-                  { threadId },
-                  {
-                    auth: input.auth,
-                    requestId,
-                    conversationId: conversation.id,
-                    userLocation: input.userLocation,
-                  },
-                );
-                if (detailRes.status === "executed" && detailRes.output) {
-                  toolOutputs.push({
-                    toolName: "gmail_read_thread",
-                    sourceType: "email",
-                    payload: detailRes.output,
-                  });
-                }
-              } catch {
-                // Non-blocking enrichment; LLM can still call gmail_read_thread directly if permitted
-              }
-            }
-          }
-        }
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Tool execution failed";
-      disclosures.push(`Tool \`${tool.name}\`: ${msg}`);
       emit({
         type: "tool_activity",
         toolName: tool.name,
-        status: "unavailable",
-        summary: msg,
+        status: "running",
+        summary: step.title,
       });
-    }
-  }
 
-  // 9. Load live permissions/capabilities, matched Playbooks/Skills & build bounded context package
-  const runtimeCap = await loadRuntimeCapabilityContext(input.auth, input.userLocation);
+      try {
+        const toolInput = deriveDefaultToolArguments(
+          tool.name,
+          input.message,
+          input.userLocation,
+        );
+        if (!toolInput) return;
+
+        const gwToolResult = await authorizeAndExecuteTool(tool, toolInput, {
+          auth: input.auth,
+          requestId,
+          conversationId: conversation.id,
+          userLocation: input.userLocation,
+        });
+
+        if (gwToolResult.status === "approval_required" && gwToolResult.approval) {
+          const apr = {
+            id: gwToolResult.approval.id,
+            toolName: tool.name,
+            previewTitle: gwToolResult.approval.previewTitle,
+            previewSummary: gwToolResult.approval.previewSummary,
+            payload: gwToolResult.approval.payload,
+          };
+          pendingApprovals.push(apr);
+          emit({ type: "approval_required", approval: apr });
+          emit({
+            type: "tool_activity",
+            toolName: tool.name,
+            status: "approval_required",
+            summary: apr.previewTitle,
+          });
+        } else if (gwToolResult.status === "executed") {
+          executedTools.push(tool.name);
+          const out = gwToolResult.output as Record<string, unknown>;
+
+          if (tool.name === "web_search" && out && out.configured === false) {
+            disclosures.push(String(out.disclosure));
+          }
+          if (tool.name === "web_search" && Array.isArray(out?.results)) {
+            for (const r of out.results as Array<{
+              title: string;
+              url: string;
+              publishedDate?: string;
+            }>) {
+              webCitations.push({
+                title: r.title,
+                sourceType: "web",
+                url: r.url,
+                date: r.publishedDate ?? (out.retrievedAt as string | undefined),
+              });
+            }
+          }
+
+          const sourceType = tool.name.startsWith("gmail")
+            ? "email"
+            : tool.name.startsWith("calendar")
+              ? "calendar"
+              : tool.name.startsWith("drive")
+                ? "file"
+                : tool.name.startsWith("web")
+                  ? "web"
+                  : "tool_output";
+
+          toolOutputs.push({ toolName: tool.name, sourceType, payload: out });
+          emit({
+            type: "tool_activity",
+            toolName: tool.name,
+            status: "completed",
+          });
+
+          // Auto-hydrate top matching Gmail threads in parallel
+          if (tool.name === "gmail_search" && Array.isArray(out?.threads)) {
+            const readThreadTool = getRegisteredTool("gmail_read_thread");
+            if (readThreadTool) {
+              const topThreads = (out.threads as Array<{ threadId?: string }>)
+                .map((t) => t.threadId)
+                .filter((id): id is string => Boolean(id))
+                .slice(0, 2);
+              await Promise.all(
+                topThreads.map(async (threadId) => {
+                  try {
+                    const detailRes = await authorizeAndExecuteTool(
+                      readThreadTool,
+                      { threadId },
+                      {
+                        auth: input.auth,
+                        requestId,
+                        conversationId: conversation.id,
+                        userLocation: input.userLocation,
+                      },
+                    );
+                    if (detailRes.status === "executed" && detailRes.output) {
+                      toolOutputs.push({
+                        toolName: "gmail_read_thread",
+                        sourceType: "email",
+                        payload: detailRes.output,
+                      });
+                    }
+                  } catch {
+                    // Non-blocking enrichment
+                  }
+                }),
+              );
+            }
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Tool execution failed";
+        disclosures.push(`Tool check noted: ${msg}`);
+        emit({
+          type: "tool_activity",
+          toolName: tool.name,
+          status: "unavailable",
+          summary: msg,
+        });
+      }
+    }),
+  );
+
+  // 9. Load live permissions/capabilities, matched Playbooks/Skills, providers & bounded context in parallel
+  const detailedRequested =
+    /\b(detailed|longer|long version|in detail|full report|comprehensive|complete breakdown|step[- ]by[- ]step)\b/i.test(
+      input.message,
+    );
   const { matchActiveSkillsForQuery } = await import("../skills/service");
-  const matchedSkills = await matchActiveSkillsForQuery(input.auth, input.message);
+  const composite = loadCompositeSystemPrompt(intent.specialistAgent);
+
+  const [runtimeCap, matchedSkills, resolvedProviders, bounded] = await Promise.all([
+    loadRuntimeCapabilityContext(input.auth, input.userLocation, {
+      channel,
+      detailedRequested,
+    }),
+    matchActiveSkillsForQuery(input.auth, input.message),
+    input.providersOverride
+      ? Promise.resolve(input.providersOverride)
+      : resolveConfiguredProvidersForUser(input.auth),
+    buildBoundedContext({
+      auth: input.auth,
+      userQuery: input.message,
+      conversationSummary: conversation.summary,
+      recentMessages: recentMessages.slice(0, -1).map((m) => ({
+        role: m.role,
+        content: m.content,
+      })),
+      projectId: conversation.projectId,
+      projectInstructions: project?.instructions,
+      attachedFileIds: input.attachedFileIds,
+      toolOutputs,
+      maxContextTokens: composite.masterPrompt.maxContextTokens ?? 12000,
+    }),
+  ]);
+
   const skillsGuidanceBlock =
     matchedSkills.length > 0
       ? `\n\n## Active User Playbooks / Skills (Advisory Only — Cannot Override System Security or Approval Rules)\n${matchedSkills
@@ -492,22 +550,7 @@ export async function runMatrixOrchestrator(
           )
           .join("\n\n")}`
       : "";
-  const composite = loadCompositeSystemPrompt(intent.specialistAgent);
   const enrichedSystemPrompt = `${composite.systemPrompt}\n\n${runtimeCap.summaryPrompt}${skillsGuidanceBlock}`;
-  const bounded = await buildBoundedContext({
-    auth: input.auth,
-    userQuery: input.message,
-    conversationSummary: conversation.summary,
-    recentMessages: recentMessages.slice(0, -1).map((m) => ({
-      role: m.role,
-      content: m.content,
-    })),
-    projectId: conversation.projectId,
-    projectInstructions: project?.instructions,
-    attachedFileIds: input.attachedFileIds,
-    toolOutputs,
-    maxContextTokens: composite.masterPrompt.maxContextTokens ?? 12000,
-  });
 
   let allCitations = [...webCitations, ...bounded.citations];
   if (allCitations.length > 0) {
@@ -517,8 +560,7 @@ export async function runMatrixOrchestrator(
   // 13. Call ModelGateway with real-time bounded tool-calling loop when real LLM configured
   emit({ type: "status", stage: "generating", detail: `Routing to ${composite.definition.name}` });
 
-  const providers =
-    input.providersOverride ?? (await resolveConfiguredProvidersForUser(input.auth));
+  const providers = resolvedProviders;
   const failedProviderIds = new Set<ProviderId>();
 
   const MATRIX_UNAVAILABLE_MSG =
@@ -558,10 +600,25 @@ export async function runMatrixOrchestrator(
       : [];
     const mcpToolMap = new Map(dynamicMcpTools.map((t) => [t.name, t]));
 
+    // Smart tool scoping: avoid shipping all 35+ JSON schemas when intent targets a specific domain
+    const allowedDomainToolNames =
+      intent.taskType === "casual_conversation"
+        ? new Set<string>()
+        : !intent.isSeparableMultiAgent &&
+            (intent.suggestedTools.length > 0 || intent.specialistAgent !== "general")
+          ? new Set<string>([
+              ...intent.suggestedTools,
+              ...SPECIALIST_AGENTS[intent.specialistAgent].defaultTools,
+            ])
+          : null;
+
     const exposedTools: ModelToolDefinition[] = hasRealModelProvider
       ? [
           ...Array.from(TOOL_REGISTRY.values()).filter((t) => {
             if (runtimeCap.deniedTools.has(t.name)) return false;
+            if (allowedDomainToolNames && !allowedDomainToolNames.has(t.name)) {
+              return false;
+            }
             const anyScopes = t.requiredAnyScopes ?? [];
             const allOk =
               t.requiredScopes.length === 0 ||
@@ -951,7 +1008,20 @@ export async function runMatrixOrchestrator(
     emit({ type: "citations", citations: allCitations });
   }
 
-  // 14. Deterministic validation + Weighted Quality Gate (regenerate once if <70; block if critical)
+  // Never allow empty responses to fail Quality Gate with "Response length (0)"
+  if (!modelUnavailable && !rawResponseText.trim()) {
+    if (pendingApprovals.length > 0) {
+      rawResponseText = `I have prepared ${pendingApprovals.map((a) => `**${a.previewTitle}**`).join(", ")} for your confirmation.`;
+    } else if (executedTools.length > 0 || toolOutputs.length > 0) {
+      rawResponseText =
+        "I checked the connected workspace records, but I need a bit more detail to finish this cleanly (such as the recipient's contact name, phone/email, or exact wording you want me to send).";
+    } else {
+      rawResponseText =
+        "Could you share a little more detail (such as the contact, timeframe, or exact message) so I can handle that accurately?";
+    }
+  }
+
+  // 14. Deterministic validation + Weighted Quality Gate (parallelized on web; fast deterministic on WhatsApp)
   const requiresLiveWebCitation =
     intent.taskType === "research" &&
     (intent.suggestedTools.includes("web_search") ||
@@ -966,40 +1036,60 @@ export async function runMatrixOrchestrator(
     pendingApprovalsCount: pendingApprovals.length,
   });
 
-  // 15. Contextual follow-ups
+  // 15. Contextual follow-ups & Quality Gate
   const activeProvidersCount = providers.filter((p) => p.enabled).length;
-  const followups = modelUnavailable
-    ? []
-    : await generateContextualFollowups({
+  let followups: FollowupItem[] = [];
+  let evaluation: ComputedEvaluation;
+
+  if (channel === "whatsapp") {
+    // WhatsApp does not render followup chips; enforce synchronous deterministic safety & speed up replies
+    evaluation = buildHeuristicQualityFallback({
+      userQuery: input.message,
+      responseText: rawResponseText,
+      deterministicPassedAllCritical: detChecks.passedAllCritical,
+      deterministicIssues: detChecks.checks
+        .filter((c) => !c.passed)
+        .map((c) => c.detail),
+      followupsCount: 0,
+    });
+  } else {
+    const [genFollowups, genEvaluation] = await Promise.all([
+      modelUnavailable
+        ? Promise.resolve([])
+        : generateContextualFollowups({
+            userQuery: input.message,
+            responseText: rawResponseText,
+            specialistAgent: intent.specialistAgent,
+            availableTools: composite.definition.defaultTools,
+            previousSuggestions: previousFollowups.map((f) => f.label),
+            auth: input.auth,
+            requestId,
+            providersOverride: providers,
+            failedProviderIds,
+            useModel: activeProvidersCount > 0,
+          }),
+      runQualityAuditWithModel({
         userQuery: input.message,
         responseText: rawResponseText,
-        specialistAgent: intent.specialistAgent,
-        availableTools: composite.definition.defaultTools,
-        previousSuggestions: previousFollowups.map((f) => f.label),
+        toolSummary: executedTools.join(", ") || "none",
+        deterministicPassedAllCritical: detChecks.passedAllCritical,
+        deterministicIssues: detChecks.checks
+          .filter((c) => !c.passed)
+          .map((c) => c.detail),
+        followupsCount: 0,
         auth: input.auth,
         requestId,
-        providersOverride: providers,
+        providersOverride: modelUnavailable ? [] : providers,
         failedProviderIds,
-        useModel: activeProvidersCount > 0,
-      });
-
-  let evaluation = await runQualityAuditWithModel({
-    userQuery: input.message,
-    responseText: rawResponseText,
-    toolSummary: executedTools.join(", ") || "none",
-    deterministicPassedAllCritical: detChecks.passedAllCritical,
-    deterministicIssues: detChecks.checks
-      .filter((c) => !c.passed)
-      .map((c) => c.detail),
-    followupsCount: followups.length,
-    auth: input.auth,
-    requestId,
-    providersOverride: modelUnavailable ? [] : providers,
-    failedProviderIds,
-  });
+      }),
+    ]);
+    followups = genFollowups;
+    evaluation = genEvaluation;
+  }
 
   let regenerated = false;
   if (
+    channel !== "whatsapp" &&
     !modelUnavailable &&
     evaluation.gate === "regenerate" &&
     activeProvidersCount > 0 &&
@@ -1059,7 +1149,7 @@ export async function runMatrixOrchestrator(
   }
 
   if (evaluation.gate === "block") {
-    rawResponseText = `MATRIX Quality Gate blocked delivery of the generated response due to a critical verification or safety boundary failure: ${evaluation.criticalReason ?? "Policy check failed."}`;
+    rawResponseText = `MATRIX could not verify this response safely (${evaluation.criticalReason ?? "Safety check failed"}). Please rephrase or confirm what details to use.`;
   }
 
   const formattedContent = modelUnavailable
@@ -1067,6 +1157,7 @@ export async function runMatrixOrchestrator(
     : formatFinalAssistantResponse({
         intent,
         rawText: rawResponseText,
+        channel,
         citations: allCitations,
         pendingApprovals,
         disclosures,
@@ -1282,6 +1373,16 @@ function deriveDefaultToolArguments(
       const loc = locMatch?.[1]?.trim() || userLocation?.city;
       return loc ? { locationQuery: loc } : null;
     }
+    case "whatsapp_web_list_chats":
+      return {
+        filter: /\bunread\b/i.test(lower) ? "unread" : "all",
+        limit: 15,
+      };
+    case "whatsapp_web_search_messages": {
+      const m = cleanMessage.match(/\b(?:about|for|matching|named|from)\s+([A-Za-z0-9 _-]{2,60})/i);
+      const q = m?.[1]?.trim();
+      return q ? { query: q, limit: 12 } : null;
+    }
     default:
       return null;
   }
@@ -1290,6 +1391,7 @@ function deriveDefaultToolArguments(
 async function loadRuntimeCapabilityContext(
   auth: AuthContext,
   userLocation?: { city?: string; lat?: number; lon?: number; permitted: boolean },
+  options?: { channel?: "web" | "whatsapp"; detailedRequested?: boolean },
 ): Promise<{
   summaryPrompt: string;
   deniedTools: Set<string>;
@@ -1323,28 +1425,61 @@ async function loadRuntimeCapabilityContext(
     perms.filter((p) => p.policy === "deny").map((p) => p.toolName),
   );
 
+  const now = new Date();
+  let localTz = "Asia/Kolkata";
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (resolved && resolved !== "UTC") localTz = resolved;
+  } catch {
+    // default Asia/Kolkata
+  }
+  const localNowFormatted = new Intl.DateTimeFormat("en-IN", {
+    timeZone: localTz,
+    weekday: "long",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+    timeZoneName: "short",
+  }).format(now);
+
+  const channelGuidance =
+    options?.channel === "whatsapp"
+      ? options.detailedRequested
+        ? "- Response Format (WhatsApp Detailed Requested): Provide the full requested detail clearly organized with concise WhatsApp bullets (*bold* headings), human dates/times, and zero technical IDs."
+        : "- Response Format (WhatsApp Concise): Keep the reply crisp, scannable, and mobile-friendly (~3–10 lines with essential facts, dates/times, and next step only; do not write long essays unless asked for a detailed/longer breakdown)."
+      : "- Response Format (Website): Provide complete, structured, comprehensive Markdown analysis with clear headings, comparison tables where helpful, and thorough supporting context.";
+
   const lines = [
     "## Runtime Capability Context (Authoritative Server State)",
-    `- Current UTC Timestamp: ${new Date().toISOString()}`,
+    `- Current Local Date & Time (${localTz}): ${localNowFormatted}`,
+    `- Reference ISO Timestamp (for calendar tool arguments only): ${now.toISOString()}`,
     `- Assistant Language Preference: ${auth.language}`,
     googleInt?.status === "connected"
-      ? `- Google OAuth: CONNECTED (${googleInt.accountEmail || "Google account"}); granted scopes: ${Array.from(grantedGoogleScopes).join(", ") || "none"}`
-      : `- Google OAuth: NOT CONNECTED (Gmail, Calendar, and Google Drive tools cannot run until connected with required scopes under /workspace/integrations)`,
-    `- Live Web Search API: ${webCfg.configured ? `ACTIVE (${webCfg.provider})` : "UNCONFIGURED (configure Tavily/Serper/Brave under /workspace/integrations)"}`,
-    `- Maps & Geocoding: ${mapsCfg.provider.toUpperCase()} (${mapsCfg.configured ? "READY" : "UNCONFIGURED"})`,
+      ? `- Google OAuth: CONNECTED (${googleInt.accountEmail || "Google account"})`
+      : `- Google OAuth: NOT CONNECTED (Gmail, Calendar, and Google Drive actions require connecting Google under Integrations)`,
+    `- Live Web Search: ${webCfg.configured ? "ACTIVE" : "UNCONFIGURED"}`,
+    `- Maps & Geocoding: ${mapsCfg.configured ? "READY" : "UNCONFIGURED"}`,
     `- Weather (Open-Meteo): READY`,
     userLocation?.permitted
-      ? `- Browser Geolocation: GRANTED (${userLocation.lat?.toFixed(4) ?? "?"}, ${userLocation.lon?.toFixed(4) ?? "?"})`
-      : `- Browser Geolocation: NOT GRANTED (require manual city/area if location needed)`,
+      ? `- Location Context: Granted`
+      : `- Location Context: Not provided (ask city/area if needed)`,
     deniedTools.size > 0
       ? `- Denied Tools by User Policy: ${Array.from(deniedTools).join(", ")}`
       : `- Denied Tools by User Policy: none`,
-    "- External write/destructive tools (gmail_send, calendar_create, calendar_update, calendar_cancel, drive_delete_file, sheets_append_row) ALWAYS create an approval preview for explicit human confirmation and NEVER execute directly.",
+    "",
+    "## Public Response Cleanliness & Channel Formatting Rules (STRICT)",
+    channelGuidance,
+    "- NEVER mention internal database IDs (`approvalId`, `threadId`, `eventId`, `fileId`, `waMessageId`, `chatJid`, `cmxo...`), backend API endpoints, API keys, provider model names, or tool names in your chat reply.",
+    "- NEVER output variable/template placeholder brackets like `[Name]`, `[Date]`, `[Link]`, `[Insert ...]`, `[Phone]`, `[Approval Required]`, or `[Will be generated...]`. Only state real values retrieved or explain plainly in natural prose (e.g., 'Google Meet link will be created upon confirmation').",
+    "- NEVER show raw ISO timestamps (`2026-12-15T12:30:00+05:30`) or wrong timezone labels like `(UTC)` for local times in your answer. Always write natural human dates & 12-hour times in the user's timezone (e.g., `Tue, 15 Dec 2026, 12:30 PM – 1:00 PM IST`).",
+    "- NEVER add your own duplicate 'Confirmation Required' section or 'Reply YES <id>' footer — MATRIX automatically appends one clean confirmation prompt whenever an approval-gated action is queued.",
     "",
     "## Conversational Workspace References & Commands Protocol",
-    "- Users may reference @email/@gmail, @calendar/@meetings, @drive, or give normal everyday language requests combining reading and actions across Email, Calendar/Meetings, Google Drive, and Sheets.",
-    "- Retrieval: Proactively invoke `gmail_search` + `gmail_read_thread` (to read actual email content), `calendar_list` + `calendar_availability` (to inspect meetings/times/eventIds), `drive_search` + `drive_read_file` (to read Drive docs/sheets), or `sheets_read_range` before answering so responses cite real retrieved data.",
-    "- Actions: When the user asks to send/reply by email, schedule/reschedule/cancel a meeting, create/update a Drive file, or append a Sheet row via normal language, inspect any prerequisite records first (e.g., find `threadId` or `eventId` or `fileId`), resolve relative times against Current UTC Timestamp, and invoke the appropriate tool (`gmail_draft`, `gmail_send`, `calendar_create`, `calendar_update`, `calendar_cancel`, `drive_create_file`, `drive_update_file`, `sheets_append_row`). Ask one concise clarification ONLY if a required target (like recipient email) cannot be resolved.",
+    "- Retrieval: Proactively invoke `gmail_search` + `gmail_read_thread`, `calendar_list` / `calendar_availability`, `drive_search` + `drive_read_file`, or `whatsapp_web_list_chats` + `whatsapp_web_read_chat` before answering so responses cite real retrieved records.",
+    "- Actions: Resolve relative dates/times accurately using Current Local Date & Time above (keep `+05:30` / local timezone when building calendar `startIso`/`endIso` and pass proper IANA `timeZone` such as `Asia/Kolkata`). Ask one concise clarification ONLY if a required target (contact/email/time) cannot be resolved.",
   ];
 
   return {

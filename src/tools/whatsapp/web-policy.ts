@@ -382,17 +382,30 @@ export function evaluateInboundWhatsAppPolicy(
 export function parseWhatsAppApprovalCommand(
   text: string,
 ): { action: "approve" | "reject"; approvalId: string } | null {
-  const match = text
-    .trim()
-    .match(/^(?:yes|approve|confirm|ok)\s+([a-z0-9_-]{8,40})$/i);
-  if (match?.[1]) {
-    return { action: "approve", approvalId: match[1] };
+  const trimmed = text.trim();
+  const approveExplicit = trimmed.match(/^(?:yes|approve|confirm|ok)\s+([a-z0-9_-]{8,40})$/i);
+  if (approveExplicit?.[1]) {
+    return { action: "approve", approvalId: approveExplicit[1] };
   }
-  const rejectMatch = text
-    .trim()
-    .match(/^(?:no|reject|cancel|deny)\s+([a-z0-9_-]{8,40})$/i);
-  if (rejectMatch?.[1]) {
-    return { action: "reject", approvalId: rejectMatch[1] };
+  const rejectExplicit = trimmed.match(/^(?:no|reject|cancel|deny)\s+([a-z0-9_-]{8,40})$/i);
+  if (rejectExplicit?.[1]) {
+    return { action: "reject", approvalId: rejectExplicit[1] };
+  }
+
+  // Natural index ("YES 1", "NO 2") or bare confirmation ("YES", "Confirm", "NO", "Cancel")
+  const approveNatural = trimmed.match(/^(?:yes|approve|confirm|confirmed|proceed|ok|haan|ha)(?:\s+(\d{1,2}))?$/i);
+  if (approveNatural) {
+    return {
+      action: "approve",
+      approvalId: approveNatural[1] ? `index:${approveNatural[1]}` : "latest",
+    };
+  }
+  const rejectNatural = trimmed.match(/^(?:no|reject|cancel|deny|stop|nahi)(?:\s+(\d{1,2}))?$/i);
+  if (rejectNatural) {
+    return {
+      action: "reject",
+      approvalId: rejectNatural[1] ? `index:${rejectNatural[1]}` : "latest",
+    };
   }
   return null;
 }

@@ -10,6 +10,7 @@ import {
   FinancialMetricsInputSchema,
 } from "../../finance/calculator";
 import { recordAuditLog } from "../../observability/audit";
+import { formatHumanDateTimeRange } from "../../orchestrator/formatter";
 import {
   evaluateProcurementQuotes,
   SupplierQuoteSchema,
@@ -72,6 +73,7 @@ import {
 import { geocodeLocation, getCurrentWeather } from "../location/services";
 import { authorizeAndExecuteTool } from "../permissions/gateway";
 import { inspectApprovalIntegrity } from "../permissions/approvals";
+import { jidToPhone } from "../whatsapp/web-policy";
 import type { MatrixTool, ToolContext } from "./types";
 import { fetchWebPageSummary, runWebSearch } from "../web/search";
 import { wrapUntrustedExternalData } from "../../agents/prompt-loader";
@@ -506,25 +508,32 @@ const toolsList: ErasedMatrixTool[] = [
       required: ["summary", "startIso", "endIso"],
     },
     requiredScopes: ["https://www.googleapis.com/auth/calendar.events"],
-    buildPreview: (input) => ({
-      title: `Create calendar event: ${input.summary}`,
-      summary: `${input.startIso} to ${input.endIso} (${input.timeZone})`,
-      target: `${input.calendarId || "primary"}: ${input.summary}`,
-      consequences: [
-        `Creates an event on calendar "${input.calendarId || "primary"}".`,
-        ...(input.attendees?.length
-          ? [`Invitations may be sent to: ${input.attendees.join(", ")}`]
-          : []),
-        ...(input.reminders?.length
-          ? [
-              `Configures custom reminders: ${input.reminders
-                .map((r) => `${r.minutes}m ${r.method}`)
-                .join(", ")}`,
-            ]
-          : []),
-      ],
-      payload: input,
-    }),
+    buildPreview: (input) => {
+      const formattedWindow = formatHumanDateTimeRange(
+        input.startIso,
+        input.endIso,
+        input.timeZone,
+      );
+      return {
+        title: `Create calendar event: ${input.summary}`,
+        summary: formattedWindow,
+        target: `${input.calendarId || "primary"}: ${input.summary}`,
+        consequences: [
+          `Creates "${input.summary}" on ${!input.calendarId || input.calendarId === "primary" ? "your Google Calendar" : `calendar "${input.calendarId}"`}.`,
+          ...(input.attendees?.length
+            ? [`Invitations will be sent to: ${input.attendees.join(", ")}`]
+            : []),
+          ...(input.reminders?.length
+            ? [
+                `Configures reminders: ${input.reminders
+                  .map((r) => `${r.minutes}m ${r.method}`)
+                  .join(", ")}`,
+              ]
+            : []),
+        ],
+        payload: input,
+      };
+    },
     execute: async (input, ctx) => createConfirmedCalendarEvent(ctx.auth, input),
   }),
   defineTool({
@@ -593,28 +602,31 @@ const toolsList: ErasedMatrixTool[] = [
       required: ["eventId"],
     },
     requiredScopes: ["https://www.googleapis.com/auth/calendar.events"],
-    buildPreview: (input) => ({
-      title: `Update calendar event${input.summary ? `: ${input.summary}` : ` (${input.eventId})`}`,
-      summary:
+    buildPreview: (input) => {
+      const formattedWindow =
         input.startIso && input.endIso
-          ? `Reschedule to ${input.startIso} → ${input.endIso} (${input.timeZone})`
-          : `Modify event ${input.eventId} on ${input.calendarId || "primary"}`,
-      target: input.eventId,
-      consequences: [
-        `Updates event "${input.eventId}" on Google Calendar "${input.calendarId || "primary"}".`,
-        ...(input.attendees?.length
-          ? [`Updates attendees: ${input.attendees.join(", ")}`]
-          : []),
-        ...(input.reminders?.length
-          ? [
-              `Sets reminders: ${input.reminders
-                .map((r) => `${r.minutes}m ${r.method}`)
-                .join(", ")}`,
-            ]
-          : []),
-      ],
-      payload: input,
-    }),
+          ? `Reschedule to ${formatHumanDateTimeRange(input.startIso, input.endIso, input.timeZone)}`
+          : `Update details${input.summary ? ` for "${input.summary}"` : ""} on ${!input.calendarId || input.calendarId === "primary" ? "your Google Calendar" : input.calendarId}`;
+      return {
+        title: `Update calendar event${input.summary ? `: ${input.summary}` : ""}`,
+        summary: formattedWindow,
+        target: input.eventId,
+        consequences: [
+          `Updates event on ${!input.calendarId || input.calendarId === "primary" ? "your Google Calendar" : `calendar "${input.calendarId}"`}.`,
+          ...(input.attendees?.length
+            ? [`Updates attendees: ${input.attendees.join(", ")}`]
+            : []),
+          ...(input.reminders?.length
+            ? [
+                `Sets reminders: ${input.reminders
+                  .map((r) => `${r.minutes}m ${r.method}`)
+                  .join(", ")}`,
+              ]
+            : []),
+        ],
+        payload: input,
+      };
+    },
     execute: async (input, ctx) => updateConfirmedCalendarEvent(ctx.auth, input),
   }),
   defineTool({
@@ -637,11 +649,11 @@ const toolsList: ErasedMatrixTool[] = [
     },
     requiredScopes: ["https://www.googleapis.com/auth/calendar.events"],
     buildPreview: (input) => ({
-      title: `Cancel calendar event: ${input.eventId}`,
-      summary: `Delete event ${input.eventId} from calendar "${input.calendarId || "primary"}"`,
+      title: "Cancel calendar event",
+      summary: `Remove event from ${!input.calendarId || input.calendarId === "primary" ? "your Google Calendar" : input.calendarId}`,
       target: input.eventId,
       consequences: [
-        `Permanently removes event "${input.eventId}" from Google Calendar "${input.calendarId || "primary"}".`,
+        `Permanently removes this event from ${!input.calendarId || input.calendarId === "primary" ? "your Google Calendar" : `calendar "${input.calendarId}"`}.`,
         input.sendUpdates === "none"
           ? "No attendee cancellation notifications will be sent."
           : "Attendees may receive cancellation notices.",
@@ -1282,16 +1294,20 @@ const toolsList: ErasedMatrixTool[] = [
       required: ["to", "text"],
     },
     requiredScopes: [],
-    buildPreview: (input) => ({
-      target: `WhatsApp Web: ${input.to}`,
-      title: `Send WhatsApp Web message to ${input.to}`,
-      summary: input.text.slice(0, 220),
-      payload: input,
-      consequences: [
-        `Sends message directly from your connected WhatsApp Web device to ${input.to}.`,
-        "Cannot be unsent once delivered.",
-      ],
-    }),
+    buildPreview: (input) => {
+      const targetPhone = jidToPhone(input.to);
+      const displayTarget = targetPhone ? `+${targetPhone}` : input.to;
+      return {
+        target: `WhatsApp Web: ${displayTarget}`,
+        title: `Send WhatsApp message to ${displayTarget}`,
+        summary: input.text.slice(0, 220),
+        payload: input,
+        consequences: [
+          `Sends message directly from your connected WhatsApp account to ${displayTarget}.`,
+          "Cannot be unsent once delivered.",
+        ],
+      };
+    },
     execute: async (input, ctx) => {
       return sendWhatsAppWebText(ctx.auth, input);
     },
@@ -1314,13 +1330,17 @@ const toolsList: ErasedMatrixTool[] = [
       required: ["jid", "action"],
     },
     requiredScopes: [],
-    buildPreview: (input) => ({
-      target: `WhatsApp Chat: ${input.jid}`,
-      title: `${input.action.replace("_", " ")} WhatsApp chat ${input.jid}`,
-      summary: `Action: ${input.action} on ${input.jid}`,
-      payload: input,
-      consequences: [`Updates chat state (${input.action}) on your connected WhatsApp Web account.`],
-    }),
+    buildPreview: (input) => {
+      const targetPhone = jidToPhone(input.jid);
+      const displayTarget = targetPhone ? `+${targetPhone}` : input.jid;
+      return {
+        target: `WhatsApp Chat: ${displayTarget}`,
+        title: `${input.action.replace("_", " ")} WhatsApp chat ${displayTarget}`,
+        summary: `${input.action.replace("_", " ")} conversation`,
+        payload: input,
+        consequences: [`Updates chat state (${input.action.replace("_", " ")}) on your connected WhatsApp account.`],
+      };
+    },
     execute: async (input, ctx) => {
       return manageWhatsAppWebChat(ctx.auth, input);
     },
@@ -1382,17 +1402,21 @@ const toolsList: ErasedMatrixTool[] = [
       required: ["to"],
     },
     requiredScopes: [],
-    buildPreview: (input) => ({
-      target: `WhatsApp Web Document: ${input.to}`,
-      title: `Send WhatsApp document to ${input.to}`,
-      summary: input.fileId
-        ? `Workspace file ${input.fileId}${input.caption ? ` — "${input.caption}"` : ""}`
-        : `${input.title || "Document"} (${(input.format || "pdf").toUpperCase()})`,
-      payload: input,
-      consequences: [
-        `Sends a document attachment via your connected WhatsApp Web device to ${input.to}.`,
-      ],
-    }),
+    buildPreview: (input) => {
+      const targetPhone = jidToPhone(input.to);
+      const displayTarget = targetPhone ? `+${targetPhone}` : input.to;
+      return {
+        target: `WhatsApp Web Document: ${displayTarget}`,
+        title: `Send WhatsApp document to ${displayTarget}`,
+        summary: input.fileId
+          ? `Workspace attachment${input.caption ? ` — "${input.caption}"` : ""}`
+          : `${input.title || "Document"} (${(input.format || "pdf").toUpperCase()})`,
+        payload: input,
+        consequences: [
+          `Sends a document attachment via your connected WhatsApp account to ${displayTarget}.`,
+        ],
+      };
+    },
     execute: async (input, ctx) => {
       const { sendDocumentOrFileViaWhatsApp } = await import("../whatsapp/intelligence");
       return sendDocumentOrFileViaWhatsApp(ctx.auth, input);
