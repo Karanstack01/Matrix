@@ -167,6 +167,77 @@ export async function deleteMemory(ctx: AuthContext, memoryId: string) {
   return { deleted: true, id: memoryId };
 }
 
+export async function forgetMemoriesByMatch(
+  ctx: AuthContext,
+  input: { memoryId?: string; key?: string; query?: string },
+): Promise<{
+  deletedCount: number;
+  deleted: Array<{ id: string; key: string; memoryType: string; value: string }>;
+}> {
+  const prisma = getDb();
+  if (input.memoryId?.trim()) {
+    const existing = await prisma.memory.findUnique({ where: { id: input.memoryId.trim() } });
+    const owned = assertTenantOwnership(existing, ctx, "Memory");
+    await prisma.memory.delete({ where: { id: owned.id } });
+    return {
+      deletedCount: 1,
+      deleted: [
+        {
+          id: owned.id,
+          key: owned.key,
+          memoryType: owned.memoryType,
+          value: owned.value,
+        },
+      ],
+    };
+  }
+
+  const all = await prisma.memory.findMany({
+    where: { tenantId: ctx.tenantId, userId: ctx.userId },
+    orderBy: { updatedAt: "desc" },
+    take: 100,
+  });
+
+  const normalizedKey = input.key?.trim().toLowerCase();
+  const normalizedQuery = input.query?.trim().toLowerCase();
+  const matched = all.filter((m) => {
+    if (normalizedKey && m.key.toLowerCase() === normalizedKey) return true;
+    if (normalizedQuery) {
+      const hay = `${m.key} ${m.value} ${m.memoryType}`.toLowerCase();
+      return (
+        hay.includes(normalizedQuery) ||
+        normalizedQuery
+          .split(/\s+/)
+          .filter((w) => w.length >= 3)
+          .some((w) => hay.includes(w))
+      );
+    }
+    return false;
+  });
+
+  if (matched.length === 0) {
+    return { deletedCount: 0, deleted: [] };
+  }
+
+  await prisma.memory.deleteMany({
+    where: {
+      tenantId: ctx.tenantId,
+      userId: ctx.userId,
+      id: { in: matched.map((m) => m.id) },
+    },
+  });
+
+  return {
+    deletedCount: matched.length,
+    deleted: matched.map((m) => ({
+      id: m.id,
+      key: m.key,
+      memoryType: m.memoryType,
+      value: m.value,
+    })),
+  };
+}
+
 export async function pruneExpiredMemories(ctx?: AuthContext) {
   const result = await getDb().memory.deleteMany({
     where: {

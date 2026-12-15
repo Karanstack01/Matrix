@@ -108,7 +108,7 @@ export default function ProfilePage() {
       title="User Profile & Preferences"
       subtitle="Identity, workspace details, theme preference, password security & data export"
     >
-      <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-6">
+      <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
         {/* Identity Summary Header */}
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#263629] bg-[#101812] p-6">
           <div className="flex items-center gap-4">

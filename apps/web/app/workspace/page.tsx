@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
   ArrowDown,
@@ -166,6 +167,15 @@ export default function WorkspaceChatPage() {
   const [triggerRange, setTriggerRange] = useState<{ start: number; end: number } | null>(null);
   const [listening, setListening] = useState(false);
   const [scrollCue, setScrollCue] = useState<ScrollCueDirection>(null);
+  const [todayCounts, setTodayCounts] = useState<{
+    openTasks: number;
+    proposedCommitments: number;
+    pendingReminders: number;
+    pendingApprovals: number;
+    activeMissions: number;
+    unreadWhatsAppChats: number;
+    upcomingMeetings: number;
+  } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -242,6 +252,12 @@ export default function WorkspaceChatPage() {
   // Sync live configured models & conversations whenever opening Workspace after Settings/Integrations edits
   useEffect(() => {
     refreshMetadata().catch(() => undefined);
+    fetch("/api/briefing")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((d: { counts?: typeof todayCounts } | null) => {
+        if (d?.counts) setTodayCounts(d.counts);
+      })
+      .catch(() => undefined);
   }, [refreshMetadata]);
 
   useEffect(() => {
@@ -1296,10 +1312,10 @@ export default function WorkspaceChatPage() {
                 </p>
                 <div className="mt-5 grid gap-2.5 sm:grid-cols-2">
                   {[
+                    "Prepare my morning briefing",
+                    "What do I need to reply to today?",
                     "Create a production SOP for textile manufacturing QA with escalation matrix",
-                    "Bhai aaj ke 5 pending tasks ko urgency aur impact ke basis pe prioritize karo",
-                    "Explain gross margin, net margin, and break-even revenue with concrete examples",
-                    "Draft a client status update email (without sending) summarizing Q4 milestones",
+                    "Compare Supplier A vs Supplier B landed cost and run a 90-day cash forecast",
                   ].map((sample) => (
                     <button
                       key={sample}
@@ -1310,6 +1326,57 @@ export default function WorkspaceChatPage() {
                     </button>
                   ))}
                 </div>
+                {todayCounts && (
+                  <div className="mt-5 rounded-xl border border-[#243427] bg-[#0b110c]/85 p-3.5">
+                    <div className="font-mono-label mb-2 flex items-center justify-between text-[9px] tracking-[0.14em] text-[#9eb6a0]">
+                      <span>TODAY ATTENTION DIGEST</span>
+                      <Link href="/workspace/tasks" className="text-[#c6f879] hover:underline">
+                        Open Work Queue →
+                      </Link>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
+                      <Link
+                        href="/workspace/tasks"
+                        className="rounded-lg border border-[#243427] bg-[#101812] px-2.5 py-1.5 hover:border-[#c6f879]"
+                      >
+                        <div className="font-mono-label text-[9px] text-[#839a87]">OPEN TASKS</div>
+                        <div className="text-sm font-extrabold text-white">
+                          {todayCounts.openTasks}
+                          {todayCounts.proposedCommitments > 0
+                            ? ` (+${todayCounts.proposedCommitments} new)`
+                            : ""}
+                        </div>
+                      </Link>
+                      <Link
+                        href="/workspace/tasks"
+                        className="rounded-lg border border-[#243427] bg-[#101812] px-2.5 py-1.5 hover:border-[#c6f879]"
+                      >
+                        <div className="font-mono-label text-[9px] text-[#839a87]">APPROVALS</div>
+                        <div className="text-sm font-extrabold text-[#c6f879]">
+                          {todayCounts.pendingApprovals}
+                        </div>
+                      </Link>
+                      <Link
+                        href="/workspace/whatsapp"
+                        className="rounded-lg border border-[#243427] bg-[#101812] px-2.5 py-1.5 hover:border-[#c6f879]"
+                      >
+                        <div className="font-mono-label text-[9px] text-[#839a87]">WA UNREAD</div>
+                        <div className="text-sm font-extrabold text-white">
+                          {todayCounts.unreadWhatsAppChats}
+                        </div>
+                      </Link>
+                      <Link
+                        href="/workspace/calendar"
+                        className="rounded-lg border border-[#243427] bg-[#101812] px-2.5 py-1.5 hover:border-[#c6f879]"
+                      >
+                        <div className="font-mono-label text-[9px] text-[#839a87]">MEETINGS</div>
+                        <div className="text-sm font-extrabold text-white">
+                          {todayCounts.upcomingMeetings}
+                        </div>
+                      </Link>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

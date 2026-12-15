@@ -45,18 +45,19 @@ export async function buildBoundedContext(params: {
   const budgetTokens = params.maxContextTokens ?? 12000;
   const citations: BoundedContextPackage["citations"] = [];
 
-  const memories = await retrieveRelevantMemories(
-    params.auth,
-    params.userQuery,
-    params.projectId,
-    6,
-  );
-
-  const fileChunks = await searchUserFileChunks(params.auth, params.userQuery, {
-    projectId: params.projectId ?? undefined,
-    fileIds: params.attachedFileIds,
-    limit: 4,
-  });
+  const [memories, fileChunks] = await Promise.all([
+    retrieveRelevantMemories(
+      params.auth,
+      params.userQuery,
+      params.projectId,
+      6,
+    ),
+    searchUserFileChunks(params.auth, params.userQuery, {
+      projectId: params.projectId ?? undefined,
+      fileIds: params.attachedFileIds,
+      limit: 4,
+    }),
+  ]);
 
   for (const fc of fileChunks) {
     citations.push({

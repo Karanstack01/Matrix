@@ -10,6 +10,7 @@ import {
   FinancialMetricsInputSchema,
 } from "../../finance/calculator";
 import { recordAuditLog } from "../../observability/audit";
+import { formatHumanDateTimeRange } from "../../orchestrator/formatter";
 import {
   evaluateProcurementQuotes,
   SupplierQuoteSchema,
@@ -72,6 +73,7 @@ import {
 import { geocodeLocation, getCurrentWeather } from "../location/services";
 import { authorizeAndExecuteTool } from "../permissions/gateway";
 import { inspectApprovalIntegrity } from "../permissions/approvals";
+import { jidToPhone } from "../whatsapp/web-policy";
 import type { MatrixTool, ToolContext } from "./types";
 import { fetchWebPageSummary, runWebSearch } from "../web/search";
 import { wrapUntrustedExternalData } from "../../agents/prompt-loader";
@@ -89,15 +91,23 @@ import {
 import {
   CreateReminderSchema,
   CreateUserTaskSchema,
+  REMINDER_CHANNELS,
   USER_TASK_PRIORITIES,
   USER_TASK_STATUSES,
   UpdateUserTaskSchema,
+  confirmReminder,
   createReminder,
   createUserTask,
   listReminders,
   listUserTasks,
   updateUserTask,
 } from "../../tasks/service";
+import { detectAndProposeCommitments } from "../../tasks/commitments";
+import {
+  forgetMemoriesByMatch,
+  listMemories,
+  upsertMemory,
+} from "../../memory/service";
 
 export type ErasedMatrixTool = MatrixTool<unknown, unknown>;
 
@@ -498,25 +508,32 @@ const toolsList: ErasedMatrixTool[] = [
       required: ["summary", "startIso", "endIso"],
     },
     requiredScopes: ["https://www.googleapis.com/auth/calendar.events"],
-    buildPreview: (input) => ({
-      title: `Create calendar event: ${input.summary}`,
-      summary: `${input.startIso} to ${input.endIso} (${input.timeZone})`,
-      target: `${input.calendarId || "primary"}: ${input.summary}`,
-      consequences: [
-        `Creates an event on calendar "${input.calendarId || "primary"}".`,
-        ...(input.attendees?.length
-          ? [`Invitations may be sent to: ${input.attendees.join(", ")}`]
-          : []),
-        ...(input.reminders?.length
-          ? [
-              `Configures custom reminders: ${input.reminders
-                .map((r) => `${r.minutes}m ${r.method}`)
-                .join(", ")}`,
-            ]
-          : []),
-      ],
-      payload: input,
-    }),
+    buildPreview: (input) => {
+      const formattedWindow = formatHumanDateTimeRange(
+        input.startIso,
+        input.endIso,
+        input.timeZone,
+      );
+      return {
+        title: `Create calendar event: ${input.summary}`,
+        summary: formattedWindow,
+        target: `${input.calendarId || "primary"}: ${input.summary}`,
+        consequences: [
+          `Creates "${input.summary}" on ${!input.calendarId || input.calendarId === "primary" ? "your Google Calendar" : `calendar "${input.calendarId}"`}.`,
+          ...(input.attendees?.length
+            ? [`Invitations will be sent to: ${input.attendees.join(", ")}`]
+            : []),
+          ...(input.reminders?.length
+            ? [
+                `Configures reminders: ${input.reminders
+                  .map((r) => `${r.minutes}m ${r.method}`)
+                  .join(", ")}`,
+              ]
+            : []),
+        ],
+        payload: input,
+      };
+    },
     execute: async (input, ctx) => createConfirmedCalendarEvent(ctx.auth, input),
   }),
   defineTool({
@@ -585,28 +602,31 @@ const toolsList: ErasedMatrixTool[] = [
       required: ["eventId"],
     },
     requiredScopes: ["https://www.googleapis.com/auth/calendar.events"],
-    buildPreview: (input) => ({
-      title: `Update calendar event${input.summary ? `: ${input.summary}` : ` (${input.eventId})`}`,
-      summary:
+    buildPreview: (input) => {
+      const formattedWindow =
         input.startIso && input.endIso
-          ? `Reschedule to ${input.startIso} → ${input.endIso} (${input.timeZone})`
-          : `Modify event ${input.eventId} on ${input.calendarId || "primary"}`,
-      target: input.eventId,
-      consequences: [
-        `Updates event "${input.eventId}" on Google Calendar "${input.calendarId || "primary"}".`,
-        ...(input.attendees?.length
-          ? [`Updates attendees: ${input.attendees.join(", ")}`]
-          : []),
-        ...(input.reminders?.length
-          ? [
-              `Sets reminders: ${input.reminders
-                .map((r) => `${r.minutes}m ${r.method}`)
-                .join(", ")}`,
-            ]
-          : []),
-      ],
-      payload: input,
-    }),
+          ? `Reschedule to ${formatHumanDateTimeRange(input.startIso, input.endIso, input.timeZone)}`
+          : `Update details${input.summary ? ` for "${input.summary}"` : ""} on ${!input.calendarId || input.calendarId === "primary" ? "your Google Calendar" : input.calendarId}`;
+      return {
+        title: `Update calendar event${input.summary ? `: ${input.summary}` : ""}`,
+        summary: formattedWindow,
+        target: input.eventId,
+        consequences: [
+          `Updates event on ${!input.calendarId || input.calendarId === "primary" ? "your Google Calendar" : `calendar "${input.calendarId}"`}.`,
+          ...(input.attendees?.length
+            ? [`Updates attendees: ${input.attendees.join(", ")}`]
+            : []),
+          ...(input.reminders?.length
+            ? [
+                `Sets reminders: ${input.reminders
+                  .map((r) => `${r.minutes}m ${r.method}`)
+                  .join(", ")}`,
+              ]
+            : []),
+        ],
+        payload: input,
+      };
+    },
     execute: async (input, ctx) => updateConfirmedCalendarEvent(ctx.auth, input),
   }),
   defineTool({
@@ -629,11 +649,11 @@ const toolsList: ErasedMatrixTool[] = [
     },
     requiredScopes: ["https://www.googleapis.com/auth/calendar.events"],
     buildPreview: (input) => ({
-      title: `Cancel calendar event: ${input.eventId}`,
-      summary: `Delete event ${input.eventId} from calendar "${input.calendarId || "primary"}"`,
+      title: "Cancel calendar event",
+      summary: `Remove event from ${!input.calendarId || input.calendarId === "primary" ? "your Google Calendar" : input.calendarId}`,
       target: input.eventId,
       consequences: [
-        `Permanently removes event "${input.eventId}" from Google Calendar "${input.calendarId || "primary"}".`,
+        `Permanently removes this event from ${!input.calendarId || input.calendarId === "primary" ? "your Google Calendar" : `calendar "${input.calendarId}"`}.`,
         input.sendUpdates === "none"
           ? "No attendee cancellation notifications will be sent."
           : "Attendees may receive cancellation notices.",
@@ -1274,16 +1294,20 @@ const toolsList: ErasedMatrixTool[] = [
       required: ["to", "text"],
     },
     requiredScopes: [],
-    buildPreview: (input) => ({
-      target: `WhatsApp Web: ${input.to}`,
-      title: `Send WhatsApp Web message to ${input.to}`,
-      summary: input.text.slice(0, 220),
-      payload: input,
-      consequences: [
-        `Sends message directly from your connected WhatsApp Web device to ${input.to}.`,
-        "Cannot be unsent once delivered.",
-      ],
-    }),
+    buildPreview: (input) => {
+      const targetPhone = jidToPhone(input.to);
+      const displayTarget = targetPhone ? `+${targetPhone}` : input.to;
+      return {
+        target: `WhatsApp Web: ${displayTarget}`,
+        title: `Send WhatsApp message to ${displayTarget}`,
+        summary: input.text.slice(0, 220),
+        payload: input,
+        consequences: [
+          `Sends message directly from your connected WhatsApp account to ${displayTarget}.`,
+          "Cannot be unsent once delivered.",
+        ],
+      };
+    },
     execute: async (input, ctx) => {
       return sendWhatsAppWebText(ctx.auth, input);
     },
@@ -1306,15 +1330,96 @@ const toolsList: ErasedMatrixTool[] = [
       required: ["jid", "action"],
     },
     requiredScopes: [],
-    buildPreview: (input) => ({
-      target: `WhatsApp Chat: ${input.jid}`,
-      title: `${input.action.replace("_", " ")} WhatsApp chat ${input.jid}`,
-      summary: `Action: ${input.action} on ${input.jid}`,
-      payload: input,
-      consequences: [`Updates chat state (${input.action}) on your connected WhatsApp Web account.`],
-    }),
+    buildPreview: (input) => {
+      const targetPhone = jidToPhone(input.jid);
+      const displayTarget = targetPhone ? `+${targetPhone}` : input.jid;
+      return {
+        target: `WhatsApp Chat: ${displayTarget}`,
+        title: `${input.action.replace("_", " ")} WhatsApp chat ${displayTarget}`,
+        summary: `${input.action.replace("_", " ")} conversation`,
+        payload: input,
+        consequences: [`Updates chat state (${input.action.replace("_", " ")}) on your connected WhatsApp account.`],
+      };
+    },
     execute: async (input, ctx) => {
       return manageWhatsAppWebChat(ctx.auth, input);
+    },
+  }),
+  defineTool({
+    name: "whatsapp_web_summarize_chat",
+    description:
+      "Summarize a WhatsApp DM or group chat thread, extracting key decisions, unresolved questions, and candidate tasks/commitments.",
+    risk: "read",
+    idempotent: true,
+    inputSchema: z.object({
+      chatJid: z.string().min(3).max(120),
+      limit: z.number().int().min(5).max(150).default(40),
+      proposeTasks: z.boolean().default(false),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        chatJid: { type: "string", description: "Target WhatsApp chat JID or phone number" },
+        limit: { type: "integer" },
+        proposeTasks: { type: "boolean" },
+      },
+      required: ["chatJid"],
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => {
+      const { summarizeWhatsAppChat } = await import("../whatsapp/intelligence");
+      return summarizeWhatsAppChat(ctx.auth, {
+        chatJid: input.chatJid,
+        limit: input.limit,
+        proposeTasks: input.proposeTasks,
+        requestId: ctx.requestId,
+      });
+    },
+  }),
+  defineTool({
+    name: "whatsapp_web_send_document",
+    description:
+      "Send an uploaded workspace file or freshly generated PDF/DOCX/MD document via your connected WhatsApp Web Linked Device (always approval-gated).",
+    risk: "write",
+    inputSchema: z.object({
+      to: z.string().min(3).max(120),
+      fileId: z.string().optional(),
+      title: z.string().max(180).optional(),
+      markdownContent: z.string().max(40000).optional(),
+      format: z.enum(["pdf", "docx", "md"]).default("pdf"),
+      caption: z.string().max(800).optional(),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        to: { type: "string" },
+        fileId: { type: "string" },
+        title: { type: "string" },
+        markdownContent: { type: "string" },
+        format: { type: "string", enum: ["pdf", "docx", "md"] },
+        caption: { type: "string" },
+      },
+      required: ["to"],
+    },
+    requiredScopes: [],
+    buildPreview: (input) => {
+      const targetPhone = jidToPhone(input.to);
+      const displayTarget = targetPhone ? `+${targetPhone}` : input.to;
+      return {
+        target: `WhatsApp Web Document: ${displayTarget}`,
+        title: `Send WhatsApp document to ${displayTarget}`,
+        summary: input.fileId
+          ? `Workspace attachment${input.caption ? ` — "${input.caption}"` : ""}`
+          : `${input.title || "Document"} (${(input.format || "pdf").toUpperCase()})`,
+        payload: input,
+        consequences: [
+          `Sends a document attachment via your connected WhatsApp account to ${displayTarget}.`,
+        ],
+      };
+    },
+    execute: async (input, ctx) => {
+      const { sendDocumentOrFileViaWhatsApp } = await import("../whatsapp/intelligence");
+      return sendDocumentOrFileViaWhatsApp(ctx.auth, input);
     },
   }),
   defineTool({
@@ -1391,6 +1496,27 @@ const toolsList: ErasedMatrixTool[] = [
     }),
   }),
   defineTool({
+    name: "task_detect_commitments",
+    description:
+      "Scan recent chat turns, WhatsApp threads, CRM interactions, and authorized Gmail unread threads to propose pending tasks and reply-owed commitments with source evidence.",
+    risk: "read",
+    idempotent: true,
+    inputSchema: z.object({
+      includeGmail: z.boolean().default(true),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        includeGmail: { type: "boolean" },
+      },
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) =>
+      detectAndProposeCommitments(ctx.auth, ctx.requestId, {
+        includeGmail: input.includeGmail,
+      }),
+  }),
+  defineTool({
     name: "reminder_list",
     description: "List scheduled reminders, recurrence cadence, and delivery status for the user.",
     risk: "read",
@@ -1414,7 +1540,7 @@ const toolsList: ErasedMatrixTool[] = [
   defineTool({
     name: "reminder_schedule",
     description:
-      "Schedule a durable timezone-aware reminder (requires explicit IANA timezone or configured profile timezone; supports quiet hours & recurrence).",
+      "Schedule a durable timezone-aware reminder (in_app or whatsapp_self; supports quiet hours, recurrence, and repeatUntilConfirmed nudges).",
     risk: "draft",
     idempotent: false,
     inputSchema: CreateReminderSchema,
@@ -1426,6 +1552,9 @@ const toolsList: ErasedMatrixTool[] = [
         scheduledFor: { type: "string", description: "ISO-8601 UTC datetime" },
         timezone: { type: "string", description: "IANA timezone e.g. Asia/Kolkata" },
         recurrence: { type: "string", enum: ["none", "daily", "weekly", "monthly"] },
+        channel: { type: "string", enum: [...REMINDER_CHANNELS] },
+        repeatUntilConfirmed: { type: "boolean" },
+        repeatIntervalMinutes: { type: "integer" },
         taskId: { type: "string" },
         quietHoursRespect: { type: "boolean" },
       },
@@ -1435,6 +1564,121 @@ const toolsList: ErasedMatrixTool[] = [
     execute: async (input, ctx) => ({
       reminder: await createReminder(ctx.auth, input, ctx.requestId),
     }),
+  }),
+  defineTool({
+    name: "reminder_confirm",
+    description: "Confirm and acknowledge a delivered or repeating reminder so repeat-until-confirmed nudges stop cleanly.",
+    risk: "read",
+    idempotent: true,
+    inputSchema: z.object({ reminderId: z.string().min(1) }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: { reminderId: { type: "string" } },
+      required: ["reminderId"],
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => ({
+      reminder: await confirmReminder(ctx.auth, input.reminderId, ctx.requestId),
+    }),
+  }),
+  defineTool({
+    name: "memory_list",
+    description: "List saved user preferences, shorthand rules, facts, project context, and relationship memories.",
+    risk: "read",
+    idempotent: true,
+    inputSchema: z.object({
+      projectId: z.string().optional(),
+      includeDisabled: z.boolean().default(false),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        includeDisabled: { type: "boolean" },
+      },
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => ({
+      memories: await listMemories(ctx.auth, {
+        projectId: input.projectId,
+        includeDisabled: input.includeDisabled,
+      }),
+    }),
+  }),
+  defineTool({
+    name: "memory_save",
+    description:
+      "Save or update an explicit user preference, working-style rule, shorthand, project fact, or relationship note (automatically blocks secrets).",
+    risk: "read",
+    idempotent: true,
+    inputSchema: z.object({
+      memoryType: z.enum(["preference", "project", "task_state", "fact", "relationship"]).default("preference"),
+      key: z.string().trim().min(1).max(120),
+      value: z.string().trim().min(1).max(2000),
+      confirmed: z.boolean().default(true),
+      ttlDays: z.number().int().min(1).max(3650).optional(),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        memoryType: { type: "string", enum: ["preference", "project", "task_state", "fact", "relationship"] },
+        key: { type: "string" },
+        value: { type: "string" },
+        confirmed: { type: "boolean" },
+        ttlDays: { type: "integer" },
+      },
+      required: ["key", "value"],
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => {
+      const saved = await upsertMemory(ctx.auth, {
+        ...input,
+        source: "user_explicit",
+      });
+      await recordAuditLog({
+        tenantId: ctx.auth.tenantId,
+        userId: ctx.auth.userId,
+        requestId: ctx.requestId,
+        action: "memory.saved_via_tool",
+        resource: `memory:${saved.id}`,
+        outcome: "success",
+        detail: { memoryType: saved.memoryType, key: saved.key, confirmed: saved.confirmed },
+      });
+      return { memory: saved };
+    },
+  }),
+  defineTool({
+    name: "memory_forget",
+    description: "Remove a stored preference or memory matching a key, ID, or description.",
+    risk: "read",
+    idempotent: true,
+    inputSchema: z.object({
+      memoryId: z.string().optional(),
+      key: z.string().optional(),
+      query: z.string().optional(),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        memoryId: { type: "string" },
+        key: { type: "string" },
+        query: { type: "string" },
+      },
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => {
+      const removed = await forgetMemoriesByMatch(ctx.auth, input);
+      await recordAuditLog({
+        tenantId: ctx.auth.tenantId,
+        userId: ctx.auth.userId,
+        requestId: ctx.requestId,
+        action: "memory.forgotten_via_tool",
+        resource: `tenant:${ctx.auth.tenantId}`,
+        outcome: "success",
+        detail: { deletedCount: removed.deletedCount },
+      });
+      return removed;
+    },
   }),
   defineTool({
     name: "mission_create",
@@ -1502,6 +1746,119 @@ const toolsList: ErasedMatrixTool[] = [
         return { mission: await getMission(ctx.auth, input.missionId) };
       }
       return { missions: await listMissions(ctx.auth) };
+    },
+  }),
+  defineTool({
+    name: "search_everything",
+    description:
+      "Search across all permitted workspace sources at once: past conversations, saved memory, files, tasks, missions, CRM interactions, synced WhatsApp messages, and connected Gmail, Calendar & Drive.",
+    risk: "read",
+    idempotent: true,
+    inputSchema: z.object({
+      query: z.string().trim().min(2).max(300),
+      includeGoogle: z.boolean().default(true),
+      limitPerSource: z.number().int().min(1).max(8).default(4),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        includeGoogle: { type: "boolean" },
+        limitPerSource: { type: "integer" },
+      },
+      required: ["query"],
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => {
+      const { searchAcrossWorkspace } = await import("../../retrieval/unified-search");
+      return searchAcrossWorkspace(ctx.auth, input.query, {
+        includeGoogle: input.includeGoogle,
+        limitPerSource: input.limitPerSource,
+        requestId: ctx.requestId,
+      });
+    },
+  }),
+  defineTool({
+    name: "today_briefing",
+    description:
+      "Assemble a structured executive summary of today's tasks, proposed commitments, pending reminders, pending approvals, active missions, unread WhatsApp chats, and upcoming meetings.",
+    risk: "read",
+    idempotent: true,
+    inputSchema: z.object({}),
+    jsonParametersSchema: { type: "object", properties: {} },
+    requiredScopes: [],
+    execute: async (_input, ctx) => {
+      const { buildTodayBriefingSummary } = await import("../../tasks/briefings");
+      return buildTodayBriefingSummary(ctx.auth);
+    },
+  }),
+  defineTool({
+    name: "meeting_brief",
+    description:
+      "Prepare an evidence-grounded pre-meeting brief for an upcoming calendar event, joining attendees, emails, CRM history, tasks, and WhatsApp chats.",
+    risk: "read",
+    idempotent: true,
+    inputSchema: z.object({
+      query: z.string().max(200).optional(),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+      },
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => {
+      const { prepareMeetingBrief } = await import("../../tasks/briefings");
+      return prepareMeetingBrief(ctx.auth, {
+        query: input.query,
+        requestId: ctx.requestId,
+      });
+    },
+  }),
+  defineTool({
+    name: "skill_list",
+    description: "List user-defined custom Playbooks / Skills with trigger phrases and steps.",
+    risk: "read",
+    idempotent: true,
+    inputSchema: z.object({}),
+    jsonParametersSchema: { type: "object", properties: {} },
+    requiredScopes: [],
+    execute: async (_input, ctx) => {
+      const { listSkills } = await import("../../skills/service");
+      return { skills: await listSkills(ctx.auth) };
+    },
+  }),
+  defineTool({
+    name: "skill_save",
+    description:
+      "Save a repeatable custom Skill / Playbook (procedure, trigger phrases, steps, output format). Revisions are tracked automatically; cannot override system security policies.",
+    risk: "draft",
+    idempotent: false,
+    inputSchema: z.object({
+      name: z.string().trim().min(2).max(120),
+      purpose: z.string().trim().min(3).max(500),
+      triggerPhrases: z.array(z.string().trim().min(2).max(120)).min(1).max(20),
+      steps: z.array(z.string().trim().min(2).max(400)).min(1).max(25),
+      outputFormat: z.string().trim().max(400).optional(),
+      restrictions: z.string().trim().max(400).optional(),
+    }),
+    jsonParametersSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string" },
+        purpose: { type: "string" },
+        triggerPhrases: { type: "array", items: { type: "string" } },
+        steps: { type: "array", items: { type: "string" } },
+        outputFormat: { type: "string" },
+        restrictions: { type: "string" },
+      },
+      required: ["name", "purpose", "triggerPhrases", "steps"],
+    },
+    requiredScopes: [],
+    execute: async (input, ctx) => {
+      const { createSkill } = await import("../../skills/service");
+      return { skill: await createSkill(ctx.auth, input, ctx.requestId) };
     },
   }),
 ];

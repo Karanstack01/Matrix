@@ -6,21 +6,17 @@ import { motion, useReducedMotion } from "motion/react";
 import {
   ArrowRight,
   ArrowUpRight,
-  CalendarDays,
   Check,
   ChevronDown,
-  CircleCheck,
-  Command,
-  Layers3,
-  LockKeyhole,
+  Cpu,
+  ListChecks,
   Mail,
   Menu,
-  Mic2,
+  MessageSquare,
   Moon,
   Play,
-  Search,
+  PlugZap,
   Send,
-  Settings2,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -28,7 +24,8 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { MatrixLogo, MatrixOrb, SectionLabel } from "@/components/Brand";
+import { MatrixLogo, SectionLabel } from "@/components/Brand";
+import { LandingWorkspaceShowcase } from "@/components/LandingWorkspaceShowcase";
 
 type ModalKind = "access" | "privacy" | null;
 type SubmissionState = "idle" | "loading" | "success" | "error";
@@ -43,63 +40,45 @@ const navigation = [
 const features = [
   {
     number: "01",
-    icon: <Layers3 size={27} strokeWidth={1.5} />,
-    title: "It gets the whole picture.",
+    icon: <MessageSquare size={27} strokeWidth={1.5} />,
+    title: "WhatsApp Web Command Center.",
     description:
-      "Multi-model routing, scoped workspace memory, private documents, and specialist agents finally align together. Less explaining yourself, more getting somewhere.",
+      "Link your own WhatsApp device via QR or pairing code with encrypted Signal keys, real-time SSE message sync, profile photos, Self-Chat AI, and policy-controlled Auto-Pilot.",
   },
   {
     number: "02",
     icon: <Workflow size={27} strokeWidth={1.5} />,
-    title: "It moves things forward.",
+    title: "Visual Flow Studio & Cron.",
     description:
-      "Turn an objective into verified execution. MATRIX routes research, SOPs, Gmail & Calendar intelligence, procurement comparisons, and deterministic finance.",
+      "Design n8n-style automations with Form, Webhook, Manual, and Cron triggers, multi-rule Condition branching, Google Sheets sync, signed PDF/DOCX exports, Gmail, and WhatsApp nodes.",
   },
   {
     number: "03",
-    icon: <Sparkles size={27} strokeWidth={1.5} />,
-    title: "Always under your control.",
+    icon: <PlugZap size={27} strokeWidth={1.5} />,
+    title: "Zero-Trust MCP Client & Server.",
     description:
-      "Read actions run within least-privilege boundaries; external writes show clear previews and wait for explicit approval. Zero fabricated records.",
-  },
-];
-
-const scenarios = [
-  {
-    label: "Plan my week",
-    prompt: "Review my calendar for overlaps and carve out protected deep-work blocks.",
-    response: "Schedule audited across authorized events.",
-    description:
-      "Detected 1 overlap, flagged meetings missing agendas, and proposed 3 open focus slots in your active timezone.",
-    tasks: [
-      { title: "Checked Google Calendar events", detail: "Read-only scope verified server-side" },
-      { title: "Detected conflict & missing agenda", detail: "2 meetings flagged for confirmation" },
-      { title: "Proposed 90-min focus slots", detail: "Awaiting confirmation before booking" },
-    ],
+      "Connect external Streamable HTTP Model Context Protocol servers with fail-closed tool allowlists and SSRF guards—or expose MATRIX itself over encrypted MCP.",
   },
   {
-    label: "Cash & Procurement",
-    prompt: "Compare Supplier A vs Supplier B landed cost and run a 90-day cash forecast.",
-    response: "Deterministic engines reconciled.",
+    number: "04",
+    icon: <Mail size={27} strokeWidth={1.5} />,
+    title: "Gmail, Calendar & Drive.",
     description:
-      "Calculated Total Landed Cost, Effective Accepted-Unit Cost after rejection rates, and period-by-period closing cash balances.",
-    tasks: [
-      { title: "Normalized landed cost per accepted unit", detail: "Included freight, duties, rework & net terms" },
-      { title: "Reconciled 90-day rolling cash flow", detail: "Opening[t+1] = Closing[t] verified" },
-      { title: "Simulated -10% revenue downside", detail: "Liquidity buffer warning highlighted" },
-    ],
+      "Operate across Gmail search, thread summaries, drafts, multi-calendar scheduling, Google Drive files, and live Sheets using least-privilege OAuth 2.0 PKCE.",
   },
   {
-    label: "Ops & SOP",
-    prompt: "Create an auditable textile QC production SOP with escalation matrix.",
-    response: "16-section MATRIX SOP ready.",
+    number: "05",
+    icon: <ListChecks size={27} strokeWidth={1.5} />,
+    title: "Missions, Reminders & Memory.",
     description:
-      "Generated operational procedures, RACI roles, KPI formulas, and exportable Markdown, HTML, DOCX, PDF, and XLSX files.",
-    tasks: [
-      { title: "Structured SOP & escalation SLAs", detail: "Marked organization thresholds for sign-off" },
-      { title: "Validated weighted Quality Gate", detail: "Audit score: 94/100 (Excellent)" },
-      { title: "Generated contextual next actions", detail: "Inspection register & KPI spec ready" },
-    ],
+      "Run resumable multi-step Missions that pause for human approval, schedule timezone- and quiet-hours-aware recurring reminders, and retain TTL-scoped workspace memory.",
+  },
+  {
+    number: "06",
+    icon: <Cpu size={27} strokeWidth={1.5} />,
+    title: "Live Multi-Model Probing.",
+    description:
+      "Auto-discover live available models per API connection and fail over cleanly across OpenAI, Gemini, Anthropic, Groq, Mistral, DeepSeek, and custom OpenAI endpoints.",
   },
 ];
 
@@ -108,40 +87,40 @@ const benefits = [
     number: "01",
     title: "Evidence before confidence.",
     description:
-      "Web research cites live URLs with retrieval dates, arithmetic runs in deterministic code, and unconfigured integrations disclose gaps honestly instead of guessing.",
+      "Web research cites live URLs with retrieval dates, finance and procurement run in deterministic code, and unconfigured keys or disconnected WhatsApp/MCP links fail closed honestly.",
   },
   {
     number: "02",
-    title: "Multi-provider freedom.",
+    title: "AES-256-GCM & human approval gates.",
     description:
-      "Bring OpenAI, Google Gemini, Anthropic Claude, Groq, Mistral, DeepSeek, or custom OpenAI-compatible endpoints—encrypted server-side with AES-256-GCM.",
+      "Signal session keys, BYOK model keys, OAuth tokens, and MCP headers stay encrypted server-side. Sending emails, WhatsApp replies, or calendar edits waits for your preview click or WhatsApp YES <id> confirmation.",
   },
   {
     number: "03",
-    title: "Human approval gates.",
+    title: "Live model discovery & auto-failover.",
     description:
-      "Sending emails or mutating calendar events never happens silently. MATRIX builds a preview card with exact consequences and waits for your explicit approve click.",
+      "Instead of guessing stale model IDs, MATRIX probes each connected API key for live available models across OpenAI, Gemini, Anthropic, Groq, Mistral, DeepSeek, and custom endpoints.",
   },
 ];
 
 const testimonials = [
   {
     quote:
-      "Having deterministic finance math, SOP builders, and approval-gated email intelligence in one dark workspace eliminates five fragile tools.",
+      "Linking my WhatsApp directly into MATRIX lets me query unread Gmail threads, check Calendar openings, and trigger workspace tasks right from my phone.",
     name: "Alex R.",
     role: "Operations & Finance Lead",
     initials: "AR",
   },
   {
     quote:
-      "The prompt-injection quarantine and quality auditor mean I can upload messy vendor spreadsheets and get auditable landed-cost tables.",
+      "Flow Studio replaced fragile glue scripts: form leads hit Google Sheets, branch by criteria, export signed PDFs, and queue WhatsApp follow-ups behind approval gates.",
     name: "Jordan M.",
-    role: "Procurement Director",
+    role: "Procurement & Ops Director",
     initials: "JM",
   },
   {
     quote:
-      "Switching between Gemini, Claude, and OpenAI per task type without losing project memory is exactly how an AI OS should work.",
+      "Live model probing across Groq, Gemini, and OpenAI plus fail-closed MCP allowlists and Light/Dark glassmorphism make it feel like a real operating system.",
     name: "Sam K.",
     role: "Founder",
     initials: "SK",
@@ -150,29 +129,29 @@ const testimonials = [
 
 const faqs = [
   {
-    question: "What is MATRIX, exactly?",
+    question: "What is MATRIX, and how does WhatsApp Web integration work?",
     answer:
-      "MATRIX is a multi-model, tool-using personal and business AI operating system. It combines capability-based provider routing, 12 specialist agents, deterministic finance and procurement engines, scoped memory, quality auditing, and approval-gated integrations.",
+      "MATRIX is a multi-model, tool-using AI operating system. You can link your own WhatsApp account via QR code or 8-character phone pairing code: MATRIX stores Signal credentials encrypted with AES-256-GCM, syncs chats/read receipts/avatars in real time, sends a welcome command guide to your own number, and lets you run Gmail, Calendar, Drive, Web Search, and approval shortcuts (YES <id> / NO <id>) directly from WhatsApp—with clean one-click logout wiping.",
   },
   {
-    question: "Can MATRIX actually take actions in Gmail and Calendar?",
+    question: "What can I automate in MATRIX Flow Studio?",
     answer:
-      "Yes, when you connect Google OAuth with explicit least-privilege scopes. Read operations and draft creation execute safely, while sending emails or creating calendar events strictly require your confirmation via an action preview card.",
+      "Flow Studio provides a visual n8n-style workflow canvas with Form, Webhook, Manual, and Cron Schedule triggers, multi-rule Condition branching, Google Sheets read/append, MATRIX AI steps, signed PDF/DOCX/MD/HTML document generation, and approval-gated Gmail + WhatsApp Web Linked Device delivery.",
   },
   {
-    question: "How are API keys and OAuth tokens protected?",
+    question: "Does MATRIX support MCP servers and Google Workspace?",
     answer:
-      "Credentials never reach browser bundles or GET responses. Keys and tokens are encrypted server-side at rest with AES-256-GCM, all queries enforce strict tenant and user ownership, and logs automatically redact secret patterns.",
+      "Yes. MATRIX includes both an authenticated Streamable HTTP MCP Server and a zero-trust MCP Client with SSRF guards and explicit per-tool allowlists, alongside least-privilege Google OAuth 2.0 PKCE for Gmail, Multi-Calendar, Google Drive, and Sheets.",
   },
   {
-    question: "What happens if a model provider or search API is unconfigured?",
+    question: "How are API keys, Signal sessions, and OAuth tokens protected?",
     answer:
-      "MATRIX never fabricates emails, calendar events, quotes, or web links. Missing credentials are disclosed transparently with actionable setup links, while deterministic calculators and document exports remain available.",
+      "Secrets never reach browser bundles or GET responses. Provider API keys, WhatsApp Signal auth state, MCP headers, and Google OAuth tokens are encrypted server-side at rest with AES-256-GCM, all queries enforce strict tenant ownership, and audit logs redact sensitive patterns.",
   },
   {
-    question: "How do I launch the workspace right now?",
+    question: "How does model selection handle different API providers?",
     answer:
-      "Click 'Open Workspace' or 'Sign in' to enter the MATRIX AI Operating System immediately, configure your model providers in Settings, or explore the deterministic Finance & Procurement workbench.",
+      "When you configure OpenAI, Gemini, Anthropic, Groq, Mistral, DeepSeek, or a custom OpenAI-compatible URL, MATRIX probes the provider's live models endpoint to populate working models automatically and routes around rate limits or outages with failover.",
   },
 ];
 
@@ -180,9 +159,6 @@ export default function LandingPage() {
   const [scrolled, setScrolled] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
-  const [activeScenario, setActiveScenario] = useState<number | null>(0);
-  const [previewInput, setPreviewInput] = useState("");
-  const [customPrompt, setCustomPrompt] = useState("");
   const [yearly, setYearly] = useState(true);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [modal, setModal] = useState<ModalKind>(null);
@@ -262,30 +238,6 @@ export default function LandingPage() {
       setSubmissionState("error");
     }
   };
-
-  const submitPreview = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const prompt = previewInput.trim();
-    if (!prompt) return;
-    setCustomPrompt(prompt);
-    setActiveScenario(null);
-    setPreviewInput("");
-  };
-
-  const currentScenario =
-    activeScenario === null
-      ? {
-          prompt: customPrompt,
-          response: "Classified and routed to MATRIX Orchestrator.",
-          description:
-            "Inside the live workspace, MATRIX classifies intent, checks permissions, executes deterministic tools, and validates quality.",
-          tasks: [
-            { title: "Intent & risk classified", detail: "Selected appropriate specialist agent" },
-            { title: "Bounded context assembled", detail: "Untrusted data quarantined safely" },
-            { title: "Ready in live workspace", detail: "Open Workspace to execute with your keys" },
-          ],
-        }
-      : scenarios[activeScenario]!;
 
   return (
     <div className="matrix-landing-root bg-[#080c09] text-[#eef4ec]">
@@ -406,16 +358,16 @@ export default function LandingPage() {
               transition={{ duration: 0.7 }}
             >
               <SectionLabel>Complete AI Operating System</SectionLabel>
-              <h1 className="mt-6 leading-none tracking-[-0.08em]">
+              <h1 className="mt-6 leading-none tracking-[-0.045em]">
                 <span className="block text-[clamp(72px,9vw,132px)] font-extrabold text-[#f5f8f2]">
                   Matrix<span className="text-[#c6f879]">.</span>
                 </span>
-                <span className="mt-2 block text-[clamp(32px,3.8vw,54px)] font-semibold leading-[1.16] tracking-[-0.06em] text-[#ecf2e8]">
+                <span className="mt-2 block text-[clamp(32px,3.8vw,54px)] font-semibold leading-[1.16] tracking-[-0.03em] text-[#ecf2e8]">
                   Your mind, amplified.
                 </span>
               </h1>
               <p className="mt-6 max-w-xl text-[17px] leading-[1.8] text-[#c0cbc0]">
-                The multi-model, tool-using AI operating system for research, operations, deterministic finance, procurement, Gmail, Calendar, and guided execution.
+                The multi-model AI operating system uniting WhatsApp Web Linked Devices, visual Flow Studio automations, MCP tools, Gmail, Calendar, Drive, Missions, and deterministic finance.
               </p>
               <div className="mt-9 flex flex-wrap items-center gap-6">
                 <Link
@@ -442,14 +394,14 @@ export default function LandingPage() {
         <section className="matrix-landing-strip border-y border-[#e1f4dd]/10 bg-[#080c09] py-10">
           <div className="container-mx flex flex-col items-start justify-between gap-6 md:flex-row md:items-center">
             <p className="font-mono-label text-[10px] uppercase leading-relaxed tracking-[0.13em] text-[#87988a]">
-              Built for multi-model &<br />everyday business workflows
+              Unified execution across<br />models, messaging &amp; workflows
             </p>
             <div className="flex flex-wrap items-center gap-8 text-lg font-extrabold tracking-tight text-[#9dab9d]/85">
-              <span>OpenAI</span>
-              <span>Gemini</span>
-              <span>Anthropic</span>
-              <span>Gmail & Calendar</span>
-              <span>Finance & Ops</span>
+              <span>WhatsApp Web</span>
+              <span>Flow Studio</span>
+              <span>MCP Protocol</span>
+              <span>Gmail, Calendar &amp; Drive</span>
+              <span>OpenAI · Gemini · Groq · Claude</span>
             </div>
           </div>
         </section>
@@ -460,14 +412,14 @@ export default function LandingPage() {
             <div className="grid items-end gap-8 md:grid-cols-[1.4fr_0.7fr]">
               <div>
                 <SectionLabel>01 / Meet your advantage</SectionLabel>
-                <h2 className="mt-6 text-[clamp(40px,5vw,68px)] font-bold leading-[1.12] tracking-[-0.06em]">
+                <h2 className="mt-6 text-[clamp(40px,5vw,68px)] font-bold leading-[1.12] tracking-[-0.035em]">
                   Not just answers.
                   <br />
                   <span className="text-[#a8b5a9]">Actual momentum.</span>
                 </h2>
               </div>
               <p className="text-[15px] leading-[1.8] text-[#a8b5a9]">
-                Most tools wait for isolated prompts. MATRIX classifies intent, selects a specialist agent, enforces tool approvals, and audits every output.
+                From WhatsApp Self-Chat commands and scheduled Flow Studio pipelines to fail-closed MCP servers and least-privilege Google Workspace actions—every execution stays verifiable and gated.
               </p>
             </div>
 
@@ -475,15 +427,21 @@ export default function LandingPage() {
               {features.map((f, idx) => (
                 <div
                   key={f.number}
-                  className={`flex min-h-[290px] flex-col justify-between py-9 transition hover:bg-[#b5f784]/[0.025] md:px-9 ${
-                    idx === 0 ? "md:pl-0" : ""
-                  } ${idx < 2 ? "border-b border-[#e1f4dd]/12 md:border-r md:border-b-0" : "md:pr-0"}`}
+                  className={`flex min-h-[270px] flex-col justify-between py-9 transition hover:bg-[#b5f784]/[0.025] md:px-9 ${
+                    idx % 3 === 0 ? "md:pl-0" : ""
+                  } ${idx % 3 === 2 ? "md:pr-0" : "md:border-r md:border-[#e1f4dd]/12"} ${
+                    idx < 3
+                      ? "border-b border-[#e1f4dd]/12"
+                      : idx < features.length - 1
+                        ? "border-b border-[#e1f4dd]/12 md:border-b-0"
+                        : ""
+                  }`}
                 >
                   <div className="flex items-center justify-between text-[#c6f879]">
                     <span className="font-mono-label text-xs">{f.number} /</span>
                     <span className="text-[#9dcf8b]">{f.icon}</span>
                   </div>
-                  <div className="mt-12">
+                  <div className="mt-10">
                     <h3 className="text-2xl font-bold tracking-[-0.04em] text-[#edf4eb]">
                       {f.title}
                     </h3>
@@ -501,7 +459,7 @@ export default function LandingPage() {
             <div className="grid items-end gap-8 md:grid-cols-[1.4fr_0.7fr]">
               <div>
                 <SectionLabel light>02 / See it in action</SectionLabel>
-                <h2 className="mt-6 text-[clamp(40px,5vw,68px)] font-bold leading-[1.12] tracking-[-0.06em]">
+                <h2 className="mt-6 text-[clamp(40px,5vw,68px)] font-bold leading-[1.12] tracking-[-0.035em]">
                   A thought in.
                   <br />
                   <span className="text-[#607a62]">Progress out.</span>
@@ -513,186 +471,7 @@ export default function LandingPage() {
             </div>
 
             <div className="mt-14">
-              <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#cbd6cb]">
-                <div className="font-mono-label flex items-center gap-2.5 pb-4 text-[10px] tracking-[0.12em] text-[#4b6950]">
-                  <span className="live-dot" /> INTERACTIVE PREVIEW
-                </div>
-                <div className="flex gap-2 overflow-x-auto pb-1 sm:gap-5">
-                  {scenarios.map((s, idx) => (
-                    <button
-                      type="button"
-                      key={s.label}
-                      onClick={() => setActiveScenario(idx)}
-                      className={`border-b-2 px-1 pb-3.5 text-[13px] font-bold whitespace-nowrap transition-colors duration-100 active:scale-[0.97] ${
-                        activeScenario === idx
-                          ? "border-[#397347] text-[#16281a]"
-                          : "border-transparent text-[#5a6b5d] hover:text-[#16281a]"
-                      }`}
-                    >
-                      {s.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="mt-5 overflow-hidden rounded-2xl border border-[#334538] bg-[#111813] text-[#eef4ec] shadow-[0_40px_80px_rgba(25,47,29,0.18)]">
-                <div className="grid h-11 grid-cols-3 items-center border-b border-[#27362b] bg-[#0d130f] px-5 font-mono-label text-[10px] text-[#788b7c]">
-                  <div className="flex gap-1.5">
-                    <span className="h-2 w-2 rounded-full bg-[#64776a]" />
-                    <span className="h-2 w-2 rounded-full border border-[#56695a]" />
-                    <span className="h-2 w-2 rounded-full border border-[#56695a]" />
-                  </div>
-                  <span className="justify-self-center">matrix / workspace</span>
-                  <span className="hidden items-center gap-1.5 justify-self-end text-[9px] tracking-widest sm:flex">
-                    <LockKeyhole size={11} /> PRIVATE SPACE
-                  </span>
-                </div>
-
-                <div className="grid min-h-[520px] md:grid-cols-[220px_1fr]">
-                  <aside className="hidden flex-col border-r border-[#27352a] bg-[#101711] p-4 md:flex">
-                    <div className="mb-8 flex items-center gap-2 px-2 text-lg font-extrabold tracking-tight">
-                      <span className="flex h-6 w-6 items-center justify-center rounded bg-[#c6f879] text-xs font-extrabold text-[#172516]">
-                        M
-                      </span>
-                      matrix<span className="text-[#c6f879]">.</span>
-                    </div>
-                    <div className="font-mono-label mb-2 px-2 text-[9px] tracking-widest text-[#718576]">
-                      WORKSPACE
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveScenario(0)}
-                      className={`flex items-center gap-2.5 rounded-md px-3 py-2 text-left text-xs font-semibold transition active:scale-[0.98] ${
-                        activeScenario === 0 ? "bg-[#253527] text-[#e9f5e6]" : "text-[#91a595] hover:bg-[#182319]"
-                      }`}
-                    >
-                      <Command size={15} className={activeScenario === 0 ? "text-[#c6f879]" : ""} /> Today
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveScenario(1)}
-                      className={`mt-1 flex items-center gap-2.5 rounded-md px-3 py-2 text-left text-xs font-semibold transition active:scale-[0.98] ${
-                        activeScenario === 1 ? "bg-[#253527] text-[#e9f5e6]" : "text-[#91a595] hover:bg-[#182319]"
-                      }`}
-                    >
-                      <Workflow size={15} className={activeScenario === 1 ? "text-[#c6f879]" : ""} /> Cash &amp; Procurement
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveScenario(2)}
-                      className={`mt-1 flex items-center gap-2.5 rounded-md px-3 py-2 text-left text-xs font-semibold transition active:scale-[0.98] ${
-                        activeScenario === 2 ? "bg-[#253527] text-[#e9f5e6]" : "text-[#91a595] hover:bg-[#182319]"
-                      }`}
-                    >
-                      <Layers3 size={15} className={activeScenario === 2 ? "text-[#c6f879]" : ""} /> Ops &amp; SOPs
-                    </button>
-                    <div className="font-mono-label mt-6 mb-2 px-2 text-[9px] tracking-widest text-[#718576]">
-                      TOOLS
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveScenario(0)}
-                      className="flex items-center gap-2.5 rounded-md px-3 py-2 text-left text-xs font-semibold text-[#91a595] transition hover:bg-[#182319] hover:text-[#e9f5e6]"
-                    >
-                      <CalendarDays size={15} /> Calendar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveScenario(2)}
-                      className="mt-1 flex items-center gap-2.5 rounded-md px-3 py-2 text-left text-xs font-semibold text-[#91a595] transition hover:bg-[#182319] hover:text-[#e9f5e6]"
-                    >
-                      <Mail size={15} /> Gmail
-                    </button>
-                    <div className="mt-auto flex items-center gap-2 border-t border-[#2b382d] pt-3 text-[10px] text-[#90a494]">
-                      <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[#638866] font-bold text-white">
-                        A
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate font-bold text-[#e0ebe0]">Alex Morgan</div>
-                        <div className="truncate text-[9px]">Private workspace</div>
-                      </div>
-                      <Settings2 size={14} />
-                    </div>
-                  </aside>
-
-                  <div className="flex flex-col justify-between bg-[#141c16] p-6">
-                    <div>
-                      <div className="flex items-center justify-between border-b border-[#29382d] pb-4 text-[11px] font-bold text-[#d5e0d3]">
-                        <span>Workspace / {activeScenario === null ? "Custom" : scenarios[activeScenario]!.label}</span>
-                        <span className="flex items-center gap-2 text-[10px] text-[#a5c2a6]">
-                          <Search size={14} /> Ready
-                        </span>
-                      </div>
-
-                      <div
-                        key={activeScenario === null ? customPrompt : activeScenario}
-                        className="instant-fade mt-6"
-                      >
-                        <div className="ml-auto max-w-[80%] rounded-xl rounded-br-sm border border-[#405645] bg-[#293b2c] px-4 py-3 text-xs font-semibold text-[#eef6e9]">
-                          {currentScenario.prompt}
-                        </div>
-
-                        <div className="mt-6 flex items-start gap-3">
-                          <MatrixOrb size={34} active />
-                          <div className="flex-1">
-                            <div className="font-mono-label text-[9px] tracking-widest text-[#c5f197]">
-                              MATRIX <span className="ml-2 text-[#718977]">VERIFIED FLOW</span>
-                            </div>
-                            <h4 className="mt-1.5 text-base font-bold text-[#f1f6ee]">
-                              {currentScenario.response}
-                            </h4>
-                            <p className="mt-1 text-xs leading-relaxed text-[#a3b6a5]">
-                              {currentScenario.description}
-                            </p>
-                            <div className="mt-4 divide-y divide-[#344637] border-y border-[#344637]">
-                              {currentScenario.tasks.map((t) => (
-                                <div
-                                  key={t.title}
-                                  className="grid grid-cols-[18px_1fr_auto] items-center gap-3 py-2.5"
-                                >
-                                  <CircleCheck size={16} className="text-[#b8ed91]" />
-                                  <div>
-                                    <div className="text-xs font-bold text-[#dbe9d9]">
-                                      {t.title}
-                                    </div>
-                                    <div className="text-[10px] text-[#819b86]">{t.detail}</div>
-                                  </div>
-                                  <span className="font-mono-label text-[9px] text-[#a5cd91]">
-                                    Ready
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="mt-6">
-                      <form
-                        onSubmit={submitPreview}
-                        className="flex h-12 items-center rounded-lg border border-[#456049] bg-[#1e2a20] pr-1.5 pl-4 focus-within:border-[#a7dc82]"
-                      >
-                        <input
-                          type="text"
-                          value={previewInput}
-                          onChange={(e) => setPreviewInput(e.target.value)}
-                          placeholder="Preview how MATRIX routes any prompt..."
-                          className="min-w-0 flex-1 bg-transparent text-xs text-[#eef7e9] outline-none placeholder:text-[#819584]"
-                        />
-                        <Mic2 size={16} className="mx-3 text-[#849a88]" />
-                        <button
-                          type="submit"
-                          aria-label="Run preview"
-                          className="inline-flex h-9 w-9 items-center justify-center rounded-md bg-[#c6f879] text-[#142115] hover:bg-[#dcffa6]"
-                        >
-                          <ArrowUpRight size={16} />
-                        </button>
-                      </form>
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <LandingWorkspaceShowcase theme={theme} onToggleTheme={toggleTheme} />
             </div>
           </div>
         </section>
@@ -702,7 +481,7 @@ export default function LandingPage() {
           <div className="container-mx grid gap-16 lg:grid-cols-[0.85fr_1fr]">
             <div>
               <SectionLabel>03 / Engineering rigor</SectionLabel>
-              <h2 className="mt-6 text-[clamp(38px,5vw,66px)] font-bold leading-[1.12] tracking-[-0.06em]">
+              <h2 className="mt-6 text-[clamp(38px,5vw,66px)] font-bold leading-[1.12] tracking-[-0.035em]">
                 More precision
                 <br />
                 in every <em className="text-[#c6f879] not-italic">decision.</em>
@@ -730,7 +509,7 @@ export default function LandingPage() {
         <section id="stories" className="border-t border-[#e1f4dd]/12 bg-[#111812] py-28">
           <div className="container-mx">
             <SectionLabel>04 / Perspectives</SectionLabel>
-            <h2 className="mt-6 text-[clamp(38px,4.8vw,64px)] font-bold leading-[1.12] tracking-[-0.06em]">
+            <h2 className="mt-6 text-[clamp(38px,4.8vw,64px)] font-bold leading-[1.12] tracking-[-0.035em]">
               A better way to <span className="text-[#a8b5a9]">ship real work.</span>
             </h2>
             <div className="mt-14 grid divide-y divide-[#e1f4dd]/12 border-t border-[#e1f4dd]/12 md:grid-cols-3 md:divide-x md:divide-y-0">
@@ -768,7 +547,7 @@ export default function LandingPage() {
             <div className="flex flex-wrap items-end justify-between gap-6">
               <div>
                 <SectionLabel light>05 / Simple by design</SectionLabel>
-                <h2 className="mt-6 text-[clamp(38px,4.8vw,64px)] font-bold leading-[1.12] tracking-[-0.06em]">
+                <h2 className="mt-6 text-[clamp(38px,4.8vw,64px)] font-bold leading-[1.12] tracking-[-0.035em]">
                   Big potential. <span className="text-[#607a62]">Simple plans.</span>
                 </h2>
               </div>
@@ -797,22 +576,22 @@ export default function LandingPage() {
                 <div className="flex items-start justify-between">
                   <div>
                     <h3 className="text-2xl font-extrabold">MATRIX Core</h3>
-                    <p className="mt-1 text-sm text-[#596a5c]">BYOK multi-model workspace & SOP builder.</p>
+                    <p className="mt-1 text-sm text-[#596a5c]">BYOK multi-model OS, Flow Studio &amp; deterministic ops.</p>
                   </div>
                   <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#dce7d9] text-[#57765b]">
                     <Zap size={20} />
                   </span>
                 </div>
                 <div className="mt-8 flex items-baseline gap-2">
-                  <strong className="text-6xl font-bold tracking-[-0.08em]">$0</strong>
+                  <strong className="text-6xl font-bold tracking-[-0.04em]">$0</strong>
                   <span className="text-sm text-[#596a5c]">/ month</span>
                 </div>
                 <div className="my-7 h-[1px] bg-[#dce6dc]" />
                 <ul className="mb-8 space-y-3 text-sm text-[#3e5140]">
-                  <li className="flex items-center gap-2.5"><Check size={16} className="text-[#478b50]" /> Encrypted BYOK provider keys</li>
-                  <li className="flex items-center gap-2.5"><Check size={16} className="text-[#478b50]" /> 12 business specialist agents</li>
-                  <li className="flex items-center gap-2.5"><Check size={16} className="text-[#478b50]" /> Deterministic finance & procurement tools</li>
-                  <li className="flex items-center gap-2.5"><Check size={16} className="text-[#478b50]" /> MD / HTML / CSV / DOCX / XLSX / PDF exports</li>
+                  <li className="flex items-center gap-2.5"><Check size={16} className="text-[#478b50]" /> Encrypted BYOK provider keys + live model probing</li>
+                  <li className="flex items-center gap-2.5"><Check size={16} className="text-[#478b50]" /> Visual Flow Studio (Forms, Webhooks, Cron, Conditions)</li>
+                  <li className="flex items-center gap-2.5"><Check size={16} className="text-[#478b50]" /> Deterministic finance, GST/BOM &amp; procurement tools</li>
+                  <li className="flex items-center gap-2.5"><Check size={16} className="text-[#478b50]" /> MD / HTML / CSV / DOCX / XLSX / signed PDF exports</li>
                 </ul>
                 <Link
                   href="/workspace"
@@ -829,14 +608,14 @@ export default function LandingPage() {
                       <h3 className="text-2xl font-extrabold">MATRIX Business</h3>
                       <span className="font-mono-label text-[9px] text-[#c6f879]">FULL STACK</span>
                     </div>
-                    <p className="mt-1 text-sm text-[#9aaf9c]">Connected Gmail, Calendar, Memory & Quality Engine.</p>
+                    <p className="mt-1 text-sm text-[#9aaf9c]">WhatsApp Web AI, Google Workspace, MCP &amp; Missions.</p>
                   </div>
                   <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#415d42] text-[#c6f879]">
                     <Sparkles size={20} />
                   </span>
                 </div>
                 <div className="mt-8 flex items-baseline gap-2">
-                  <strong className="text-6xl font-bold tracking-[-0.08em]">
+                  <strong className="text-6xl font-bold tracking-[-0.04em]">
                     ${yearly ? "19" : "24"}
                   </strong>
                   <span className="text-sm text-[#91a994]">/ month</span>
@@ -844,9 +623,9 @@ export default function LandingPage() {
                 <div className="my-7 h-[1px] bg-[#344937]" />
                 <ul className="mb-8 space-y-3 text-sm text-[#d3e2d0]">
                   <li className="flex items-center gap-2.5"><Check size={16} className="text-[#c6f879]" /> Everything in MATRIX Core</li>
-                  <li className="flex items-center gap-2.5"><Check size={16} className="text-[#c6f879]" /> Google OAuth Gmail & Calendar automation</li>
-                  <li className="flex items-center gap-2.5"><Check size={16} className="text-[#c6f879]" /> Private file retrieval & project memory</li>
-                  <li className="flex items-center gap-2.5"><Check size={16} className="text-[#c6f879]" /> Weighted Quality Auditor & Observability</li>
+                  <li className="flex items-center gap-2.5"><Check size={16} className="text-[#c6f879]" /> WhatsApp Web Linked Device + Self-Chat AI &amp; Auto-Pilot</li>
+                  <li className="flex items-center gap-2.5"><Check size={16} className="text-[#c6f879]" /> Google OAuth Gmail, Calendar, Drive &amp; Sheets automation</li>
+                  <li className="flex items-center gap-2.5"><Check size={16} className="text-[#c6f879]" /> Zero-trust MCP Client/Server, Missions &amp; TTL memory</li>
                 </ul>
                 <button
                   onClick={() => openAccess("Pro plan")}
@@ -864,7 +643,7 @@ export default function LandingPage() {
           <div className="container-mx grid gap-16 lg:grid-cols-[0.8fr_1.2fr]">
             <div>
               <SectionLabel>06 / Good to know</SectionLabel>
-              <h2 className="mt-6 text-[clamp(38px,4.5vw,60px)] font-bold leading-[1.12] tracking-[-0.06em]">
+              <h2 className="mt-6 text-[clamp(38px,4.5vw,60px)] font-bold leading-[1.12] tracking-[-0.035em]">
                 Curious? <span className="text-[#a8b5a9]">We get it.</span>
               </h2>
               <p className="mt-5 max-w-xs text-sm leading-[1.8] text-[#a8b5a9]">
@@ -899,11 +678,14 @@ export default function LandingPage() {
           <div>
             <MatrixLogo href="/" />
             <p className="mt-3 text-xs text-[#8e9f91]">
-              Intelligence with deterministic rigor and approval control.
+              Multi-model execution with WhatsApp Web control, Flow Studio, MCP &amp; approval safety.
             </p>
           </div>
           <div className="flex flex-wrap gap-6 text-xs text-[#91a394]">
             <Link href="/workspace" className="hover:text-[#c6f879]">Workspace</Link>
+            <Link href="/workspace/whatsapp" className="hover:text-[#c6f879]">WhatsApp Web</Link>
+            <Link href="/workspace/flows" className="hover:text-[#c6f879]">Flow Studio</Link>
+            <Link href="/workspace/integrations" className="hover:text-[#c6f879]">MCP &amp; Integrations</Link>
             <Link href="/workspace/finance" className="hover:text-[#c6f879]">Finance Workbench</Link>
             <Link href="/workspace/settings" className="hover:text-[#c6f879]">Provider Settings</Link>
             <button onClick={() => setModal("privacy")} className="hover:text-[#c6f879]">
@@ -932,9 +714,9 @@ export default function LandingPage() {
         {modal === "privacy" ? (
           <div>
             <ShieldCheck size={24} className="mb-4 text-[#c6f879]" />
-            <h2 className="text-2xl font-bold">Privacy & Security Architecture</h2>
+            <h2 className="text-2xl font-bold">Privacy &amp; Security Architecture</h2>
             <p className="mt-3 text-sm leading-relaxed text-[#a3b5a3]">
-              All provider API keys and OAuth tokens are encrypted server-side with AES-256-GCM. Email bodies, web content, and files are treated as untrusted data and isolated per tenant.
+              Provider API keys, Google OAuth tokens, MCP auth headers, and WhatsApp Linked Device Signal keys are encrypted server-side with AES-256-GCM. Messages, emails, and files are isolated per tenant and treated as untrusted data.
             </p>
             <button
               onClick={() => setModal(null)}

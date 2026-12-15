@@ -2,7 +2,7 @@
 
 import { useParams } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
-import { CheckCircle2, Sparkles, AlertTriangle, ArrowRight } from "lucide-react";
+import { CheckCircle2, Sparkles, AlertTriangle, ArrowRight, Moon, Sun } from "lucide-react";
 import { MatrixLogo } from "@/components/Brand";
 
 interface PublicFormField {
@@ -28,12 +28,40 @@ export default function HostedFlowFormPage() {
   const params = useParams<{ slug: string }>();
   const slug = params?.slug;
 
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [formMeta, setFormMeta] = useState<PublicFormMeta | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submittedInfo, setSubmittedInfo] = useState<{ runId: string; message: string } | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("matrix-theme");
+      const initial =
+        saved === "light" || saved === "dark"
+          ? saved
+          : document.documentElement.dataset.theme === "light"
+            ? "light"
+            : "dark";
+      setTheme(initial);
+      document.documentElement.dataset.theme = initial;
+    } catch {
+      document.documentElement.dataset.theme = "dark";
+    }
+  }, []);
+
+  const toggleTheme = () => {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem("matrix-theme", next);
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   useEffect(() => {
     if (!slug) return;
@@ -83,16 +111,27 @@ export default function HostedFlowFormPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#080c09] px-4 py-12 text-[#eef4ec]">
+    <div className="matrix-workspace-root matrix-grid-bg min-h-screen bg-[#080c09] px-4 py-12 text-[#eef4ec]">
       <div className="mx-auto max-w-xl">
-        <div className="mb-8 flex items-center justify-between">
+        <div className="mb-8 flex flex-wrap items-center justify-between gap-3">
           <MatrixLogo href="/" />
-          <span className="font-mono-label inline-flex items-center gap-1.5 rounded-full border border-[#2a3b2d] bg-[#101812] px-3 py-1 text-[10px] text-[#c6f879]">
-            <Sparkles size={11} /> MATRIX AUTOMATION FORM
-          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+              className="inline-flex h-7 items-center gap-1 rounded-full border border-[#2a3b2d] bg-[#101812] px-2.5 text-[10px] font-bold text-[#dce7da] transition hover:border-[#c6f879]"
+            >
+              {theme === "dark" ? <Sun size={11} className="text-[#c6f879]" /> : <Moon size={11} />}
+              <span>{theme === "dark" ? "Light" : "Dark"}</span>
+            </button>
+            <span className="font-mono-label inline-flex items-center gap-1.5 rounded-full border border-[#2a3b2d] bg-[#101812] px-3 py-1 text-[10px] text-[#c6f879]">
+              <Sparkles size={11} /> MATRIX AUTOMATION FORM
+            </span>
+          </div>
         </div>
 
-        <div className="rounded-2xl border border-[#263629] bg-[#101812] p-6 shadow-2xl sm:p-8">
+        <div className="matrix-glass-card rounded-2xl border border-[#263629] bg-[#101812] p-6 shadow-2xl sm:p-8">
           {loading ? (
             <p className="text-sm text-[#8ea592]">Loading form...</p>
           ) : errorMsg && !formMeta ? (

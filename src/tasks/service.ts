@@ -5,16 +5,28 @@ import { recordAuditLog } from "../observability/audit";
 import { MatrixError } from "../shared/errors";
 
 export const USER_TASK_STATUSES = [
+  "proposed",
   "pending",
   "in_progress",
+  "waiting",
   "blocked",
   "completed",
+  "dismissed",
   "cancelled",
+] as const;
+
+export const USER_TASK_CATEGORIES = [
+  "user_owes",
+  "reply_owed",
+  "waiting_on_other",
+  "general",
 ] as const;
 
 export const USER_TASK_PRIORITIES = ["low", "medium", "high", "urgent"] as const;
 
 export const REMINDER_RECURRENCES = ["none", "daily", "weekly", "monthly"] as const;
+
+export const REMINDER_CHANNELS = ["in_app", "whatsapp_self", "whatsapp_chat"] as const;
 
 export const QuietHoursSchema = z.object({
   enabled: z.boolean().default(false),
@@ -27,6 +39,11 @@ export type QuietHoursConfig = z.infer<typeof QuietHoursSchema>;
 export const CreateUserTaskSchema = z.object({
   title: z.string().trim().min(1).max(200),
   description: z.string().max(2000).optional(),
+  category: z.enum(USER_TASK_CATEGORIES).optional(),
+  responsibleContact: z.string().trim().max(160).optional(),
+  sourceType: z.enum(["manual", "chat", "gmail", "whatsapp", "mission"]).optional(),
+  sourceRef: z.string().trim().max(250).optional(),
+  evidence: z.string().max(600).optional(),
   priority: z.enum(USER_TASK_PRIORITIES).default("medium"),
   status: z.enum(USER_TASK_STATUSES).default("pending"),
   dueAt: z.string().datetime().optional(),
@@ -39,6 +56,9 @@ export const CreateUserTaskSchema = z.object({
 export const UpdateUserTaskSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   description: z.string().max(2000).nullable().optional(),
+  category: z.enum(USER_TASK_CATEGORIES).nullable().optional(),
+  responsibleContact: z.string().trim().max(160).nullable().optional(),
+  completionEvidence: z.string().max(600).nullable().optional(),
   status: z.enum(USER_TASK_STATUSES).optional(),
   priority: z.enum(USER_TASK_PRIORITIES).optional(),
   dueAt: z.string().datetime().nullable().optional(),
@@ -51,8 +71,21 @@ export const CreateReminderSchema = z.object({
   scheduledFor: z.string().datetime(),
   timezone: z.string().max(80).optional(),
   recurrence: z.enum(REMINDER_RECURRENCES).default("none"),
+  channel: z.enum(REMINDER_CHANNELS).default("in_app"),
+  targetJid: z.string().trim().max(160).optional(),
+  approvalId: z.string().trim().max(120).optional(),
+  repeatIntervalMinutes: z.number().int().min(5).max(1440).optional(),
+  repeatUntilConfirmed: z.boolean().default(false),
   taskId: z.string().optional(),
   quietHoursRespect: z.boolean().default(true),
+});
+
+export const UpdateReminderSchema = z.object({
+  action: z.enum(["confirm", "snooze", "cancel", "update"]).default("update"),
+  snoozeMinutes: z.number().int().min(5).max(10080).default(30),
+  title: z.string().trim().min(1).max(200).optional(),
+  message: z.string().max(2000).nullable().optional(),
+  scheduledFor: z.string().datetime().optional(),
 });
 
 export function isValidIanaTimeZone(tz: string): boolean {
@@ -174,6 +207,11 @@ export async function createUserTask(
       missionId: input.missionId ?? null,
       title: input.title,
       description: input.description?.trim() || null,
+      category: input.category ?? "general",
+      responsibleContact: input.responsibleContact?.trim() || null,
+      sourceType: input.sourceType ?? "manual",
+      sourceRef: input.sourceRef?.trim() || null,
+      evidence: input.evidence?.trim() || null,
       status: input.status,
       priority: input.priority,
       dueAt: input.dueAt ? new Date(input.dueAt) : null,
@@ -189,7 +227,7 @@ export async function createUserTask(
     action: "user_task.created",
     resource: `user_task:${task.id}`,
     outcome: "success",
-    detail: { priority: task.priority, status: task.status },
+    detail: { priority: task.priority, status: task.status, category: task.category },
   });
 
   return task;
@@ -240,6 +278,13 @@ export async function updateUserTask(
     data: {
       ...(patch.title !== undefined ? { title: patch.title } : {}),
       ...(patch.description !== undefined ? { description: patch.description } : {}),
+      ...(patch.category !== undefined ? { category: patch.category } : {}),
+      ...(patch.responsibleContact !== undefined
+        ? { responsibleContact: patch.responsibleContact }
+        : {}),
+      ...(patch.completionEvidence !== undefined
+        ? { completionEvidence: patch.completionEvidence }
+        : {}),
       ...(patch.status !== undefined ? { status: patch.status } : {}),
       ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
       ...(patch.dueAt !== undefined
@@ -298,6 +343,34 @@ export async function createReminder(
     assertTenantOwnership(task, ctx, "UserTask");
   }
 
+  if (input.channel === "whatsapp_chat") {
+    if (!input.targetJid?.trim()) {
+      throw new MatrixError({
+        code: "VALIDATION_ERROR",
+        message: "Scheduling a WhatsApp message to another contact requires targetJid.",
+      });
+    }
+    if (!input.approvalId?.trim()) {
+      throw new MatrixError({
+        code: "POLICY_BLOCKED",
+        message:
+          "Scheduling an outbound WhatsApp message requires an approved action approvalId.",
+      });
+    }
+    const approval = await prisma.approval.findUnique({ where: { id: input.approvalId.trim() } });
+    const ownedApproval = assertTenantOwnership(approval, ctx, "Approval");
+    if (ownedApproval.status !== "approved" && ownedApproval.status !== "executed") {
+      throw new MatrixError({
+        code: "POLICY_BLOCKED",
+        message: `Approval "${ownedApproval.id}" is "${ownedApproval.status}" and not approved for scheduled send.`,
+      });
+    }
+  }
+
+  const repeatIntervalMinutes = input.repeatUntilConfirmed
+    ? input.repeatIntervalMinutes ?? 30
+    : input.repeatIntervalMinutes ?? null;
+
   const reminder = await prisma.reminder.create({
     data: {
       tenantId: ctx.tenantId,
@@ -308,6 +381,12 @@ export async function createReminder(
       scheduledFor,
       timezone,
       recurrence: input.recurrence,
+      channel: input.channel,
+      targetJid: input.targetJid?.trim() || null,
+      approvalId: input.approvalId?.trim() || null,
+      repeatIntervalMinutes,
+      repeatUntilConfirmed: input.repeatUntilConfirmed,
+      maxAttempts: input.repeatUntilConfirmed ? 10 : 3,
       status: "pending",
       quietHoursRespect: input.quietHoursRespect,
       deliveryKey: buildDeliveryKey(scheduledFor),
@@ -325,6 +404,8 @@ export async function createReminder(
       scheduledFor: scheduledFor.toISOString(),
       timezone,
       recurrence: reminder.recurrence,
+      channel: reminder.channel,
+      repeatUntilConfirmed: reminder.repeatUntilConfirmed,
     },
   });
 
@@ -344,6 +425,87 @@ export async function listReminders(
     orderBy: [{ scheduledFor: "asc" }, { createdAt: "desc" }],
     take: options?.limit ?? 50,
   });
+}
+
+export async function confirmReminder(
+  ctx: AuthContext,
+  reminderId: string,
+  requestId: string,
+) {
+  const prisma = getDb();
+  const existing = await prisma.reminder.findUnique({ where: { id: reminderId } });
+  const reminder = assertTenantOwnership(existing, ctx, "Reminder");
+  const updated = await prisma.reminder.update({
+    where: { id: reminder.id },
+    data: {
+      status: "confirmed",
+      confirmedAt: new Date(),
+      repeatUntilConfirmed: false,
+    },
+  });
+  await recordAuditLog({
+    tenantId: ctx.tenantId,
+    userId: ctx.userId,
+    requestId,
+    action: "reminder.confirmed",
+    resource: `reminder:${reminder.id}`,
+    outcome: "success",
+  });
+  return updated;
+}
+
+export async function updateReminderAction(
+  ctx: AuthContext,
+  reminderId: string,
+  rawPatch: unknown,
+  requestId: string,
+) {
+  const patch = UpdateReminderSchema.parse(rawPatch);
+  if (patch.action === "confirm") {
+    return confirmReminder(ctx, reminderId, requestId);
+  }
+  if (patch.action === "cancel") {
+    return cancelReminder(ctx, reminderId, requestId);
+  }
+
+  const prisma = getDb();
+  const existing = await prisma.reminder.findUnique({ where: { id: reminderId } });
+  const reminder = assertTenantOwnership(existing, ctx, "Reminder");
+
+  if (patch.action === "snooze") {
+    const nextDate = new Date(Date.now() + patch.snoozeMinutes * 60_000);
+    const updated = await prisma.reminder.update({
+      where: { id: reminder.id },
+      data: {
+        status: "pending",
+        scheduledFor: nextDate,
+        deliveryKey: buildDeliveryKey(nextDate),
+      },
+    });
+    await recordAuditLog({
+      tenantId: ctx.tenantId,
+      userId: ctx.userId,
+      requestId,
+      action: "reminder.snoozed",
+      resource: `reminder:${reminder.id}`,
+      outcome: "success",
+      detail: { snoozeMinutes: patch.snoozeMinutes, scheduledFor: nextDate.toISOString() },
+    });
+    return updated;
+  }
+
+  const nextSchedule = patch.scheduledFor ? new Date(patch.scheduledFor) : undefined;
+  const updated = await prisma.reminder.update({
+    where: { id: reminder.id },
+    data: {
+      ...(patch.title !== undefined ? { title: patch.title } : {}),
+      ...(patch.message !== undefined ? { message: patch.message } : {}),
+      ...(nextSchedule
+        ? { scheduledFor: nextSchedule, deliveryKey: buildDeliveryKey(nextSchedule) }
+        : {}),
+    },
+  });
+  return updated;
 }
 
 export async function cancelReminder(ctx: AuthContext, reminderId: string, requestId: string) {
@@ -417,7 +579,15 @@ export async function processDueReminders(options?: {
     try {
       const owner = await prisma.user.findUnique({
         where: { id: row.userId },
-        select: { quietHoursJson: true },
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          role: true,
+          language: true,
+          memoryEnabled: true,
+          quietHoursJson: true,
+        },
       });
       let quietCfg: QuietHoursConfig | null = null;
       if (owner?.quietHoursJson) {
@@ -443,10 +613,69 @@ export async function processDueReminders(options?: {
         continue;
       }
 
-      const nextOccurrence = computeNextRecurrence(
+      let deliveredVia = "in_app";
+      if ((row.channel === "whatsapp_self" || row.channel === "whatsapp_chat") && owner) {
+        const ownerAuth: AuthContext = {
+          userId: owner.id,
+          tenantId: row.tenantId,
+          email: owner.email,
+          name: owner.name,
+          role: owner.role,
+          language: owner.language,
+          memoryEnabled: owner.memoryEnabled,
+        };
+        const waSession = await prisma.whatsAppWebSession.findUnique({
+          where: {
+            tenantId_userId: { tenantId: row.tenantId, userId: owner.id },
+          },
+        });
+        if (!waSession || waSession.status !== "connected") {
+          throw new Error("WhatsApp Web Linked Device is disconnected; reconnect to send.");
+        }
+
+        const targetTo =
+          row.channel === "whatsapp_self"
+            ? waSession.phoneJid || waSession.phoneNumber || ""
+            : row.targetJid || "";
+        if (!targetTo) {
+          throw new Error("Missing WhatsApp destination for scheduled reminder.");
+        }
+
+        if (row.channel === "whatsapp_chat") {
+          if (!row.approvalId) {
+            throw new Error("External WhatsApp scheduled message missing required approval.");
+          }
+          const apr = await prisma.approval.findUnique({ where: { id: row.approvalId } });
+          if (!apr || apr.tenantId !== row.tenantId || apr.userId !== owner.id || (apr.status !== "approved" && apr.status !== "executed")) {
+            throw new Error("External WhatsApp scheduled message approval is missing or rejected.");
+          }
+        }
+
+        const { sendWhatsAppWebText } = await import("../tools/whatsapp/web-gateway");
+        const bodyText = row.message?.trim()
+          ? `*Reminder:* ${row.title}\n${row.message.trim()}`
+          : `*Reminder:* ${row.title}`;
+        await sendWhatsAppWebText(ownerAuth, {
+          to: targetTo,
+          text: bodyText,
+          markAsAiReply: true,
+        });
+        deliveredVia = row.channel;
+      }
+
+      let nextOccurrence = computeNextRecurrence(
         row.scheduledFor,
         row.recurrence as (typeof REMINDER_RECURRENCES)[number],
       );
+
+      // Repeat-until-confirmed nudge loop (bounded by maxAttempts)
+      if (!nextOccurrence && row.repeatUntilConfirmed && !row.confirmedAt) {
+        const attemptNumber = row.attempts + 1;
+        if (attemptNumber < row.maxAttempts) {
+          const mins = row.repeatIntervalMinutes ?? 30;
+          nextOccurrence = new Date(now.getTime() + mins * 60_000);
+        }
+      }
 
       await prisma.reminder.update({
         where: { id: row.id },
@@ -455,13 +684,15 @@ export async function processDueReminders(options?: {
               status: "pending",
               scheduledFor: nextOccurrence,
               deliveredAt: now,
-              attempts: 0,
+              deliveredVia,
+              attempts: row.repeatUntilConfirmed ? row.attempts + 1 : 0,
               lastError: null,
               deliveryKey: buildDeliveryKey(nextOccurrence),
             }
           : {
               status: "delivered",
               deliveredAt: now,
+              deliveredVia,
               lastError: null,
             },
       });
@@ -475,7 +706,10 @@ export async function processDueReminders(options?: {
         outcome: "success",
         detail: {
           title: row.title,
+          channel: row.channel,
+          deliveredVia,
           recurrence: row.recurrence,
+          repeatUntilConfirmed: row.repeatUntilConfirmed,
           nextScheduledFor: nextOccurrence?.toISOString() ?? null,
         },
       });

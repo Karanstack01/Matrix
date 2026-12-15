@@ -339,9 +339,15 @@ export async function createConfirmedCalendarEvent(
 ) {
   const { accessToken } = await getValidGoogleAccessToken(ctx, CAL_WRITE_SCOPE);
   const calId = encodeURIComponent(params.calendarId || "primary");
-  const qs = params.sendUpdates
-    ? `?sendUpdates=${encodeURIComponent(params.sendUpdates)}`
-    : "";
+  const wantMeet =
+    Boolean(params.attendees && params.attendees.length > 0) ||
+    !params.location ||
+    /meet|online|video|call|zoom/i.test(params.location);
+  const qsParams = new URLSearchParams();
+  if (params.sendUpdates) qsParams.set("sendUpdates", params.sendUpdates);
+  if (wantMeet) qsParams.set("conferenceDataVersion", "1");
+  const qsStr = qsParams.toString();
+  const qs = qsStr ? `?${qsStr}` : "";
   const remindersPayload = buildRemindersPayload(params.reminders);
 
   const res = await fetchWithResilience(
@@ -362,18 +368,33 @@ export async function createConfirmedCalendarEvent(
           ? { attendees: params.attendees.map((email) => ({ email })) }
           : {}),
         ...(remindersPayload ? { reminders: remindersPayload } : {}),
+        ...(wantMeet
+          ? {
+              conferenceData: {
+                createRequest: {
+                  requestId: `matrix_meet_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                  conferenceSolutionKey: { type: "hangoutsMeet" },
+                },
+              },
+            }
+          : {}),
       }),
     },
     "calendar_create",
     { idempotent: false, maxRetries: 0, timeoutMs: 12000 },
   );
 
-  const created = (await res.json()) as { id: string; htmlLink?: string };
+  const created = (await res.json()) as {
+    id: string;
+    htmlLink?: string;
+    hangoutLink?: string;
+  };
   return {
     created: true,
     calendarId: params.calendarId || "primary",
     eventId: created.id,
     htmlLink: created.htmlLink,
+    hangoutLink: created.hangoutLink,
   };
 }
 

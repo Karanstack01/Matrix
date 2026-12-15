@@ -30,6 +30,12 @@ interface TaskItem {
 interface UserTaskItem {
   id: string;
   title: string;
+  description?: string | null;
+  category?: string | null;
+  responsibleContact?: string | null;
+  sourceType?: string | null;
+  sourceRef?: string | null;
+  evidence?: string | null;
   status: string;
   priority: string;
   dueAt?: string | null;
@@ -39,9 +45,14 @@ interface UserTaskItem {
 interface ReminderItem {
   id: string;
   title: string;
+  message?: string | null;
   scheduledFor: string;
   timezone: string;
   recurrence: string;
+  channel?: string;
+  repeatUntilConfirmed?: boolean;
+  deliveredVia?: string | null;
+  lastError?: string | null;
   status: string;
   deliveredAt?: string | null;
 }
@@ -71,10 +82,13 @@ export default function TasksApprovalsPage() {
   const [missionFeedback, setMissionFeedback] = useState<string | null>(null);
   const [newTaskTitle, setNewTaskTitle] = useState("");
   const [newTaskPriority, setNewTaskPriority] = useState<"low" | "medium" | "high" | "urgent">("medium");
+  const [scanningCommitments, setScanningCommitments] = useState(false);
   const [newRemTitle, setNewRemTitle] = useState("");
   const [newRemAt, setNewRemAt] = useState("");
   const [newRemTz, setNewRemTz] = useState("Asia/Kolkata");
   const [newRemRecurrence, setNewRemRecurrence] = useState<"none" | "daily" | "weekly" | "monthly">("none");
+  const [newRemChannel, setNewRemChannel] = useState<"in_app" | "whatsapp_self">("in_app");
+  const [newRemRepeatUntilConfirmed, setNewRemRepeatUntilConfirmed] = useState(false);
   const [taskFeedback, setTaskFeedback] = useState<string | null>(null);
   const [groupBy, setGroupBy] = useState<"status" | "tool" | "flat">("status");
   const [decidingId, setDecidingId] = useState<string | null>(null);
@@ -261,6 +275,45 @@ export default function TasksApprovalsPage() {
     await load();
   };
 
+  const setUserTaskStatus = async (
+    taskId: string,
+    status: "pending" | "in_progress" | "waiting" | "blocked" | "completed" | "dismissed",
+  ) => {
+    await fetch(`/api/user-tasks/${taskId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status }),
+    });
+    await load();
+  };
+
+  const scanCommitments = async () => {
+    setScanningCommitments(true);
+    setTaskFeedback(null);
+    try {
+      const res = await fetch("/api/user-tasks/detect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ includeGmail: true }),
+      });
+      const d = (await res.json()) as {
+        proposedCount?: number;
+        scannedSources?: string[];
+        error?: { message?: string };
+      };
+      if (!res.ok) {
+        setTaskFeedback(d.error?.message || "Failed to scan commitments.");
+        return;
+      }
+      setTaskFeedback(
+        `Scanned ${(d.scannedSources ?? []).join(", ")}: proposed ${d.proposedCount ?? 0} new task(s) for review.`,
+      );
+      await load();
+    } finally {
+      setScanningCommitments(false);
+    }
+  };
+
   const addReminder = async (e: FormEvent) => {
     e.preventDefault();
     setTaskFeedback(null);
@@ -273,11 +326,14 @@ export default function TasksApprovalsPage() {
         scheduledFor: iso,
         timezone: newRemTz.trim() || undefined,
         recurrence: newRemRecurrence,
+        channel: newRemChannel,
+        repeatUntilConfirmed: newRemRepeatUntilConfirmed,
       }),
     });
     if (res.ok) {
       setNewRemTitle("");
       setNewRemAt("");
+      setNewRemRepeatUntilConfirmed(false);
       await load();
     } else {
       const d = (await res.json()) as { error?: { message?: string } };
@@ -285,8 +341,20 @@ export default function TasksApprovalsPage() {
     }
   };
 
-  const cancelReminderItem = async (id: string) => {
-    await fetch(`/api/reminders/${id}`, { method: "DELETE" });
+  const reminderAction = async (
+    id: string,
+    action: "confirm" | "snooze" | "cancel",
+    snoozeMinutes = 30,
+  ) => {
+    if (action === "cancel") {
+      await fetch(`/api/reminders/${id}`, { method: "DELETE" });
+    } else {
+      await fetch(`/api/reminders/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, snoozeMinutes }),
+      });
+    }
     await load();
   };
 
@@ -338,7 +406,7 @@ export default function TasksApprovalsPage() {
       title="Tasks, Workflows & Approval Queue"
       subtitle="Human-in-the-loop confirmation gate for write actions, background syncs & AI automation workflows"
     >
-      <div className="mx-auto max-w-5xl space-y-6 p-6">
+      <div className="mx-auto max-w-6xl space-y-6 p-6">
         {/* Automation Workflows Trigger Bar */}
         <div className="rounded-xl border border-[#263629] bg-[#101812] p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -573,9 +641,19 @@ export default function TasksApprovalsPage() {
         {/* Durable Personal Tasks & Timezone Reminders */}
         <div className="grid gap-6 lg:grid-cols-2">
           <div className="rounded-xl border border-[#263629] bg-[#101812] p-6 space-y-4">
-            <h2 className="flex items-center gap-2 text-base font-bold text-white">
-              <CheckSquare size={17} className="text-[#c6f879]" /> My Tasks ({userTasks.length})
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-base font-bold text-white">
+                <CheckSquare size={17} className="text-[#c6f879]" /> Tasks &amp; Commitments ({userTasks.filter((t) => t.status !== "dismissed").length})
+              </h2>
+              <button
+                type="button"
+                disabled={scanningCommitments}
+                onClick={scanCommitments}
+                className="rounded-md border border-[#2f4232] px-2.5 py-1 text-[11px] font-bold text-[#c6f879] hover:border-[#c6f879] disabled:opacity-50"
+              >
+                {scanningCommitments ? "Scanning..." : "Scan Commitments"}
+              </button>
+            </div>
             <form onSubmit={addUserTask} className="flex flex-wrap gap-2">
               <input
                 required
@@ -603,26 +681,62 @@ export default function TasksApprovalsPage() {
                 Add
               </button>
             </form>
-            <div className="max-h-[260px] divide-y divide-[#223025] overflow-y-auto pr-1">
-              {userTasks.length === 0 ? (
+            <div className="max-h-[300px] divide-y divide-[#223025] overflow-y-auto pr-1">
+              {userTasks.filter((ut) => ut.status !== "dismissed").length === 0 ? (
                 <p className="py-4 text-xs text-[#7c9280]">No tasks created yet.</p>
               ) : (
-                userTasks.map((ut) => (
-                  <div key={ut.id} className="flex items-center justify-between gap-2 py-2.5 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => toggleUserTaskDone(ut)}
-                      className={`text-left font-medium ${
-                        ut.status === "completed" ? "line-through text-[#7c9280]" : "text-white"
-                      }`}
-                    >
-                      [{ut.status}] {ut.title}
-                    </button>
-                    <span className="font-mono-label rounded bg-[#18241a] px-2 py-0.5 text-[10px] uppercase text-[#c6f879]">
-                      {ut.priority}
-                    </span>
-                  </div>
-                ))
+                userTasks
+                  .filter((ut) => ut.status !== "dismissed")
+                  .map((ut) => (
+                    <div key={ut.id} className="space-y-1.5 py-2.5 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => toggleUserTaskDone(ut)}
+                          className={`text-left font-medium ${
+                            ut.status === "completed" ? "line-through text-[#7c9280]" : "text-white"
+                          }`}
+                        >
+                          [{ut.status}] {ut.title}
+                        </button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {ut.category && ut.category !== "general" && (
+                            <span className="font-mono-label rounded border border-[#354c39] px-1.5 py-0.5 text-[9px] uppercase text-[#9eb6a0]">
+                              {ut.category.replace(/_/g, " ")}
+                            </span>
+                          )}
+                          <span className="font-mono-label rounded bg-[#18241a] px-2 py-0.5 text-[10px] uppercase text-[#c6f879]">
+                            {ut.priority}
+                          </span>
+                        </div>
+                      </div>
+                      {(ut.sourceType || ut.responsibleContact || ut.evidence) && (
+                        <div className="rounded border border-[#223025] bg-[#0b110c] px-2.5 py-1.5 text-[10px] text-[#8ea592]">
+                          {ut.sourceType ? `Source: ${ut.sourceType}` : ""}
+                          {ut.responsibleContact ? ` · Contact: ${ut.responsibleContact}` : ""}
+                          {ut.evidence ? ` — "${ut.evidence.slice(0, 120)}"` : ""}
+                        </div>
+                      )}
+                      {ut.status === "proposed" && (
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setUserTaskStatus(ut.id, "pending")}
+                            className="rounded bg-[#c6f879] px-2 py-0.5 text-[10px] font-extrabold text-[#0b140a]"
+                          >
+                            Confirm Task
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setUserTaskStatus(ut.id, "dismissed")}
+                            className="rounded border border-rose-500/40 px-2 py-0.5 text-[10px] text-rose-200"
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))
               )}
             </div>
           </div>
@@ -674,6 +788,22 @@ export default function TasksApprovalsPage() {
                 <option value="weekly">Weekly</option>
                 <option value="monthly">Monthly</option>
               </select>
+              <select
+                value={newRemChannel}
+                onChange={(e) => setNewRemChannel(e.target.value as "in_app" | "whatsapp_self")}
+                className="h-9 rounded-lg border border-[#2c3d2f] bg-[#0a0f0b] px-2 text-xs text-white"
+              >
+                <option value="in_app">In-App Notification</option>
+                <option value="whatsapp_self">WhatsApp Self-Chat</option>
+              </select>
+              <label className="flex items-center gap-2 text-[11px] text-[#9eb6a0]">
+                <input
+                  type="checkbox"
+                  checked={newRemRepeatUntilConfirmed}
+                  onChange={(e) => setNewRemRepeatUntilConfirmed(e.target.checked)}
+                />
+                Repeat until confirmed
+              </label>
               <button
                 type="submit"
                 className="h-9 rounded-lg bg-[#c6f879] px-3 text-xs font-extrabold text-[#0b140a]"
@@ -686,27 +816,51 @@ export default function TasksApprovalsPage() {
                 {taskFeedback}
               </div>
             )}
-            <div className="max-h-[220px] divide-y divide-[#223025] overflow-y-auto pr-1">
+            <div className="max-h-[250px] divide-y divide-[#223025] overflow-y-auto pr-1">
               {reminders.length === 0 ? (
                 <p className="py-4 text-xs text-[#7c9280]">No reminders scheduled yet.</p>
               ) : (
                 reminders.map((r) => (
-                  <div key={r.id} className="flex items-center justify-between gap-2 py-2.5 text-xs">
+                  <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
                     <div>
                       <div className="font-semibold text-white">{r.title}</div>
                       <div className="font-mono-label text-[10px] text-[#839a87]">
-                        {new Date(r.scheduledFor).toLocaleString()} · {r.timezone} · {r.recurrence} · {r.status}
+                        {new Date(r.scheduledFor).toLocaleString()} · {r.timezone} · {r.recurrence} · {r.channel ?? "in_app"} · {r.status}
+                        {r.deliveredVia ? ` (${r.deliveredVia})` : ""}
                       </div>
+                      {r.lastError && (
+                        <div className="text-[10px] text-rose-300">Error: {r.lastError}</div>
+                      )}
                     </div>
-                    {r.status === "pending" && (
-                      <button
-                        type="button"
-                        onClick={() => cancelReminderItem(r.id)}
-                        className="rounded border border-rose-500/40 px-2 py-1 text-[10px] text-rose-200"
-                      >
-                        Cancel
-                      </button>
-                    )}
+                    <div className="flex gap-1.5">
+                      {(r.status === "delivered" || r.repeatUntilConfirmed) && r.status !== "confirmed" && r.status !== "cancelled" && (
+                        <button
+                          type="button"
+                          onClick={() => reminderAction(r.id, "confirm")}
+                          className="rounded bg-[#c6f879] px-2 py-1 text-[10px] font-bold text-[#0b140a]"
+                        >
+                          Confirm
+                        </button>
+                      )}
+                      {r.status === "pending" && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => reminderAction(r.id, "snooze", 30)}
+                            className="rounded border border-[#2f4232] px-2 py-1 text-[10px] text-[#dbe9d9]"
+                          >
+                            +30m
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => reminderAction(r.id, "cancel")}
+                            className="rounded border border-rose-500/40 px-2 py-1 text-[10px] text-rose-200"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 ))
               )}

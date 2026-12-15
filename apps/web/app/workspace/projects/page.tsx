@@ -55,7 +55,7 @@ export default function ProjectsPage() {
       title="Projects"
       subtitle="Keep related conversations, files, currency, and instructions scoped cleanly"
     >
-      <div className="mx-auto max-w-5xl space-y-6 p-6">
+      <div className="mx-auto max-w-6xl space-y-6 p-6">
         <form onSubmit={create} className="space-y-4 rounded-xl border border-[#263629] bg-[#101812] p-6">
           <h2 className="text-base font-bold">Create Project Workspace</h2>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

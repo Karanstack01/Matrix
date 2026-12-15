@@ -72,13 +72,19 @@ type WhatsAppEventListener = (event: WhatsAppRealtimeEvent) => void;
 
 const globalForWaWeb = globalThis as typeof globalThis & {
   __matrixWaWebSessions?: Map<string, ActiveSessionEntry>;
+  __matrixWaWebStarting?: Map<string, Promise<void>>;
   __matrixWaWebListeners?: Map<string, Set<WhatsAppEventListener>>;
   __matrixWaWebAvatarCooldowns?: Map<string, number>;
+  __matrixWaVersionCache?: { version: [number, number, number]; fetchedAt: number };
 };
 
 const activeSessions: Map<string, ActiveSessionEntry> =
   globalForWaWeb.__matrixWaWebSessions ??
   (globalForWaWeb.__matrixWaWebSessions = new Map());
+
+const startingSessions: Map<string, Promise<void>> =
+  globalForWaWeb.__matrixWaWebStarting ??
+  (globalForWaWeb.__matrixWaWebStarting = new Map());
 
 const eventListeners: Map<string, Set<WhatsAppEventListener>> =
   globalForWaWeb.__matrixWaWebListeners ??
@@ -87,6 +93,30 @@ const eventListeners: Map<string, Set<WhatsAppEventListener>> =
 const avatarCooldowns: Map<string, number> =
   globalForWaWeb.__matrixWaWebAvatarCooldowns ??
   (globalForWaWeb.__matrixWaWebAvatarCooldowns = new Map());
+
+const FALLBACK_WA_VERSION: [number, number, number] = [2, 3000, 1025190524];
+
+async function getCachedWaWebVersion(): Promise<[number, number, number]> {
+  const cached = globalForWaWeb.__matrixWaVersionCache;
+  if (cached && Date.now() - cached.fetchedAt < 6 * 3600 * 1000) {
+    return cached.version;
+  }
+  try {
+    const res = await Promise.race([
+      fetchLatestWaWebVersion(),
+      new Promise<{ version: [number, number, number] }>((resolve) =>
+        setTimeout(() => resolve({ version: FALLBACK_WA_VERSION }), 2500),
+      ),
+    ]);
+    globalForWaWeb.__matrixWaVersionCache = {
+      version: res.version,
+      fetchedAt: Date.now(),
+    };
+    return res.version;
+  } catch {
+    return FALLBACK_WA_VERSION;
+  }
+}
 
 function makeScopeKey(tenantId: string, userId: string): string {
   return `${tenantId}:${userId}`;
@@ -528,11 +558,27 @@ function makeSystemAuthForOwner(user: {
   };
 }
 
+async function sendWhatsAppReaction(
+  entry: ActiveSessionEntry,
+  msgKey: WAMessage["key"] | undefined,
+  emoji: string,
+): Promise<void> {
+  if (!msgKey?.remoteJid || !msgKey.id || entry.connecting) return;
+  try {
+    await entry.sock.sendMessage(msgKey.remoteJid, {
+      react: { text: emoji, key: msgKey },
+    });
+  } catch {
+    // Non-blocking WhatsApp reaction
+  }
+}
+
 async function processInboundAiTurn(params: {
   entry: ActiveSessionEntry;
   chatJid: string;
   altChatJid?: string;
   waMessageId: string;
+  msgKey?: WAMessage["key"];
   senderJid?: string;
   senderName?: string;
   fromMe: boolean;
@@ -573,41 +619,97 @@ async function processInboundAiTurn(params: {
 
   if (!policyDecision.shouldHandle) return;
 
+  // Acknowledge message read immediately with "👀" reaction before processing
+  void sendWhatsAppReaction(params.entry, params.msgKey, "👀");
+
   const requestId = createRequestId();
 
-  // 1. Handle Owner Self-Chat interactive Approval shortcuts ("YES <id>" / "NO <id>")
+  // 1. Handle Owner Self-Chat interactive Approval shortcuts ("YES", "NO", "YES 1", or "YES <id>")
   if (policyDecision.isSelfCommand) {
     const shortcut = parseWhatsAppApprovalCommand(policyDecision.cleanedPrompt);
     if (shortcut) {
-      try {
-        if (shortcut.action === "approve") {
-          const { approveAndExecuteAction } = await import("../registry/registry");
-          const approved = await approveAndExecuteAction(auth, shortcut.approvalId, requestId);
+      let targetApprovalId: string | null = null;
+      const isBareOrIndexed =
+        shortcut.approvalId === "latest" || shortcut.approvalId.startsWith("index:");
+
+      if (isBareOrIndexed) {
+        const pendingList = await prisma.approval.findMany({
+          where: {
+            tenantId: auth.tenantId,
+            userId: auth.userId,
+            status: "pending",
+          },
+          orderBy: { createdAt: "desc" },
+          take: 10,
+          select: { id: true },
+        });
+        const idx = shortcut.approvalId.startsWith("index:")
+          ? Math.max(0, Number.parseInt(shortcut.approvalId.slice(6), 10) - 1)
+          : 0;
+        targetApprovalId = pendingList[idx]?.id ?? null;
+      } else {
+        targetApprovalId = shortcut.approvalId;
+      }
+
+      if (targetApprovalId) {
+        try {
+          if (shortcut.action === "approve") {
+            const { approveAndExecuteAction } = await import("../registry/registry");
+            const approved = await approveAndExecuteAction(auth, targetApprovalId, requestId);
+            const rawOut = approved.result?.output;
+            const outObj =
+              rawOut && typeof rawOut === "object"
+                ? (rawOut as Record<string, unknown>)
+                : null;
+            const extraLinks: string[] = [];
+            if (typeof outObj?.hangoutLink === "string" && outObj.hangoutLink) {
+              extraLinks.push(`Google Meet Link: ${outObj.hangoutLink}`);
+            }
+            if (typeof outObj?.htmlLink === "string" && outObj.htmlLink) {
+              extraLinks.push(`Calendar Event: ${outObj.htmlLink}`);
+            }
+            await sendWhatsAppWebText(auth, {
+              to: params.chatJid,
+              text: [
+                `Confirmed & done: *${approved.approval.previewTitle}*`,
+                approved.approval.previewSummary,
+                ...extraLinks,
+              ]
+                .filter(Boolean)
+                .join("\n"),
+              quotedWaMessageId: params.waMessageId,
+              markAsAiReply: true,
+            });
+          } else {
+            const rejected = await rejectApproval(auth, targetApprovalId, requestId);
+            await sendWhatsAppWebText(auth, {
+              to: params.chatJid,
+              text: `Cancelled: *${rejected.previewTitle}*`,
+              quotedWaMessageId: params.waMessageId,
+              markAsAiReply: true,
+            });
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Could not process confirmation.";
           await sendWhatsAppWebText(auth, {
             to: params.chatJid,
-            text: `Approved & executed: ${approved.approval.previewTitle} (${approved.approval.id}).`,
-            quotedWaMessageId: params.waMessageId,
-            markAsAiReply: true,
-          });
-        } else {
-          const rejected = await rejectApproval(auth, shortcut.approvalId, requestId);
-          await sendWhatsAppWebText(auth, {
-            to: params.chatJid,
-            text: `Rejected action: ${rejected.previewTitle} (${rejected.id}).`,
+            text: `Could not complete confirmation: ${msg}`,
             quotedWaMessageId: params.waMessageId,
             markAsAiReply: true,
           });
         }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Could not process approval command.";
+        return;
+      }
+      // If user sent explicit ID that doesn't exist, show brief failure; if bare "ok"/"yes" with no pending action, continue as normal message
+      if (!isBareOrIndexed) {
         await sendWhatsAppWebText(auth, {
           to: params.chatJid,
-          text: `Approval command failed: ${msg}`,
+          text: "No matching pending confirmation was found.",
           quotedWaMessageId: params.waMessageId,
           markAsAiReply: true,
         });
+        return;
       }
-      return;
     }
   }
 
@@ -670,16 +772,16 @@ async function processInboundAiTurn(params: {
     result = await runMatrixOrchestrator({
       auth,
       conversationId: conversation.id,
+      channel: "whatsapp",
       message: policyDecision.isSelfCommand
-        ? `${orchestratorPrompt}\n\n[Channel Context: Owner is messaging MATRIX from their paired WhatsApp Self-Chat. Execute authorized Google Workspace, Web Search, Tasks, Memory, and WhatsApp tools needed, and present a clear, crisp WhatsApp reply.]`
+        ? orchestratorPrompt
         : orchestratorPrompt,
     });
   } catch (err) {
     if (policyDecision.isSelfCommand) {
-      const msg = err instanceof Error ? err.message : "Unexpected backend error";
       await sendWhatsAppWebText(auth, {
         to: params.chatJid,
-        text: `MATRIX could not complete that request right now: ${msg}`,
+        text: "MATRIX could not complete that request right now. Please try again in a moment.",
         quotedWaMessageId: params.waMessageId,
         markAsAiReply: true,
       });
@@ -698,14 +800,7 @@ async function processInboundAiTurn(params: {
   });
 
   if (policyDecision.replyMode === "direct_send") {
-    let replyBody = formatMarkdownForWhatsApp(result.content);
-    if (result.pendingApprovals.length > 0) {
-      const approvalLines = result.pendingApprovals.map(
-        (a) =>
-          `\n\n[Approval Required] ${a.previewTitle}\nReply *YES ${a.id}* to execute or *NO ${a.id}* to cancel.`,
-      );
-      replyBody += approvalLines.join("");
-    }
+    const replyBody = formatMarkdownForWhatsApp(result.content);
     if (replyBody) {
       await sendWhatsAppWebText(auth, {
         to: params.chatJid,
@@ -762,47 +857,37 @@ async function buildWelcomeGuideMessage(params: {
   displayName?: string | null;
 }): Promise<string> {
   const prisma = getDb();
-  const [googleInt, activeProviders] = await Promise.all([
-    prisma.integration.findUnique({
-      where: {
-        tenantId_userId_provider: {
-          tenantId: params.tenantId,
-          userId: params.userId,
-          provider: "google",
-        },
+  const googleInt = await prisma.integration.findUnique({
+    where: {
+      tenantId_userId_provider: {
+        tenantId: params.tenantId,
+        userId: params.userId,
+        provider: "google",
       },
-      select: { status: true, accountEmail: true, scopes: true },
-    }),
-    prisma.modelProvider.findMany({
-      where: { tenantId: params.tenantId, userId: params.userId, enabled: true },
-      select: { providerId: true, defaultModel: true },
-    }),
-  ]);
+    },
+    select: { status: true, accountEmail: true, scopes: true },
+  });
 
   const gwsConnected = googleInt?.status === "connected";
   const gwsLabel = gwsConnected
     ? `Connected (${googleInt.accountEmail || "Google Workspace"})`
-    : "Not yet connected (connect in MATRIX -> Integrations)";
-  const aiLabel =
-    activeProviders.length > 0
-      ? activeProviders.map((p) => `${p.providerId} (${p.defaultModel})`).join(", ")
-      : "Default MATRIX routing";
+    : "Not yet connected (connect under Integrations)";
 
   return [
-    "*MATRIX OS Connected Successfully!*",
+    "*MATRIX Connected Successfully*",
     `Linked Account: ${params.displayName || "WhatsApp"} (${params.phoneNumber ? `+${params.phoneNumber}` : "Active"})`,
-    `AI Backend: ${aiLabel}`,
-    `Google Workspace (Gmail / Calendar / Drive / Sheets): ${gwsLabel}`,
+    `Google Workspace: ${gwsLabel}`,
+    "AI Assistant: Ready",
     "",
-    "*What you can manage right from this WhatsApp chat:*",
-    "• *Gmail*: \"Check my unread important emails\", \"Search emails from [name]\", \"Reply to [person] saying...\"",
-    "• *Calendar*: \"What meetings do I have today?\", \"Am I free tomorrow 3pm?\", \"Schedule meeting with [name] at 4pm\"",
-    "• *Google Drive & Docs*: \"Find Q4 proposal in Drive\", \"Create an SOP document for QA\"",
-    "• *Web Search & Research*: \"Search latest AI automation tools\", \"Check weather in Noida\"",
-    "• *Tasks & Reminders*: \"Remind me at 6pm to call supplier\", \"Show my pending tasks\"",
-    "• *WhatsApp Management*: \"Show unread WhatsApp chats\", \"Send WhatsApp message to [number] saying...\"",
+    "*What you can ask right here on WhatsApp:*",
+    '• *Gmail*: "Check my unread important emails" or "Search emails from Ishan"',
+    '• *Calendar*: "What meetings do I have today?" or "Schedule a meeting with Ishan at 3 PM tomorrow"',
+    '• *Drive & Docs*: "Find the Q4 proposal in Drive" or "Create an SOP document for QA"',
+    '• *Web Search*: "Search latest AI productivity tools" or "What is the weather in Delhi today?"',
+    '• *Tasks & Reminders*: "Remind me at 6 PM to call the supplier" or "Show my pending tasks"',
+    '• *WhatsApp*: "Summarize unread WhatsApp chats" or "Send a WhatsApp message to Ishan"',
     "",
-    "_Safety Note:_ External sends & calendar edits ask confirmation here first — reply *YES <approvalId>* to execute or *NO <approvalId>* to cancel.",
+    "_Safety:_ Actions like sending emails, messages, or calendar invites always ask here first — simply reply *YES* to confirm or *NO* to cancel.",
   ].join("\n");
 }
 
@@ -837,284 +922,339 @@ async function startSocketForUser(params: {
   tenantId: string;
   userId: string;
   pairingPhoneNumber?: string;
+  forceRestart?: boolean;
+  isAutoReconnect?: boolean;
 }): Promise<void> {
   const scopeKey = makeScopeKey(params.tenantId, params.userId);
-  const existing = activeSessions.get(scopeKey);
-  if (existing) {
-    if (existing.reconnectTimer) clearTimeout(existing.reconnectTimer);
-    try {
-      existing.sock.end(undefined);
-    } catch {
-      // Ignore cleanup errors
-    }
-    activeSessions.delete(scopeKey);
+
+  // Single-flight guard: prevent overlapping Baileys sockets from kicking each other off WhatsApp
+  const existingStart = startingSessions.get(scopeKey);
+  if (existingStart && !params.forceRestart) {
+    return existingStart;
   }
 
-  const prisma = getDb();
-  await ensureSessionRow(params.tenantId, params.userId);
-  await prisma.whatsAppWebSession.update({
-    where: { tenantId_userId: { tenantId: params.tenantId, userId: params.userId } },
-    data: {
-      status: "connecting",
-      lastError: null,
-      qrDataUrl: null,
-      qrText: null,
-      pairingCode: null,
-    },
-  });
+  // If a healthy active socket already exists and caller didn't request forceRestart, keep it
+  const currentLive = activeSessions.get(scopeKey);
+  if (currentLive && !params.forceRestart && (currentLive.sock.user || currentLive.connecting)) {
+    return;
+  }
 
-  const { state, saveCreds } = await useMatrixPrismaAuthState(params.tenantId, params.userId);
-  const waVersion = await fetchLatestWaWebVersion().catch(() => ({
-    version: [2, 3000, 1025190524] as [number, number, number],
-  }));
-
-  const sock = makeWASocket({
-    version: waVersion.version,
-    auth: {
-      creds: state.creds,
-      keys: makeCacheableSignalKeyStore(state.keys, silentLogger),
-    },
-    browser: Browsers.ubuntu("MATRIX OS"),
-    logger: silentLogger,
-    markOnlineOnConnect: false,
-    syncFullHistory: false,
-    generateHighQualityLinkPreview: false,
-  });
-
-  const entry: ActiveSessionEntry = {
-    scopeKey,
-    tenantId: params.tenantId,
-    userId: params.userId,
-    sock,
-    connecting: true,
-    reconnectAttempts: existing?.reconnectAttempts ?? 0,
-    outgoingAiMessageIds: existing?.outgoingAiMessageIds ?? new Set<string>(),
-  };
-  activeSessions.set(scopeKey, entry);
-
-  // Optional 8-char phone pairing code when user prefers phone number over QR camera scan
-  if (params.pairingPhoneNumber && !state.creds.registered) {
-    const cleanPhone = sanitizePhone(params.pairingPhoneNumber, "91");
-    setTimeout(async () => {
+  const startWork = (async () => {
+    const existing = activeSessions.get(scopeKey);
+    if (existing) {
+      if (existing.reconnectTimer) clearTimeout(existing.reconnectTimer);
+      activeSessions.delete(scopeKey);
       try {
-        const code = await sock.requestPairingCode(cleanPhone);
-        await prisma.whatsAppWebSession.update({
-          where: { tenantId_userId: { tenantId: params.tenantId, userId: params.userId } },
-          data: { pairingCode: code, status: "qr_ready" },
-        });
-      } catch (err) {
-        logEvent("warn", "WhatsApp Web pairing code request failed", {
-          scopeKey,
-          error: err instanceof Error ? err.message : String(err),
-        });
+        existing.sock.end(undefined);
+      } catch {
+        // Ignore cleanup errors
       }
-    }, 1500);
-  }
-
-  sock.ev.on("creds.update", async () => {
-    try {
-      await saveCreds();
-    } catch (err) {
-      logEvent("error", "WhatsApp Web creds.update save failed", {
-        scopeKey,
-        error: err instanceof Error ? err.message : String(err),
-      });
     }
-  });
 
-  sock.ev.on("connection.update", async (update: Partial<ConnectionState>) => {
-    const { connection, lastDisconnect, qr } = update;
+    const prisma = getDb();
+    const rowBefore = await ensureSessionRow(params.tenantId, params.userId);
+    const nextDbStatus =
+      params.isAutoReconnect && rowBefore.phoneJid ? "reconnecting" : "connecting";
+    await prisma.whatsAppWebSession.update({
+      where: { tenantId_userId: { tenantId: params.tenantId, userId: params.userId } },
+      data: {
+        status: nextDbStatus,
+        lastError: null,
+        qrDataUrl: null,
+        qrText: null,
+        pairingCode: null,
+      },
+    });
 
-    if (qr) {
-      try {
-        const dataUrl = await QRCode.toDataURL(qr, { width: 280, margin: 2 });
-        await prisma.whatsAppWebSession.update({
-          where: { tenantId_userId: { tenantId: params.tenantId, userId: params.userId } },
-          data: {
+    const [{ state, saveCreds }, waVersion] = await Promise.all([
+      useMatrixPrismaAuthState(params.tenantId, params.userId),
+      getCachedWaWebVersion(),
+    ]);
+
+    const sock = makeWASocket({
+      version: waVersion,
+      auth: {
+        creds: state.creds,
+        keys: makeCacheableSignalKeyStore(state.keys, silentLogger),
+      },
+      browser: Browsers.ubuntu("MATRIX OS"),
+      logger: silentLogger,
+      markOnlineOnConnect: false,
+      syncFullHistory: false,
+      generateHighQualityLinkPreview: false,
+      keepAliveIntervalMs: 25_000,
+      connectTimeoutMs: 30_000,
+      defaultQueryTimeoutMs: 30_000,
+      retryRequestDelayMs: 500,
+    });
+
+    const entry: ActiveSessionEntry = {
+      scopeKey,
+      tenantId: params.tenantId,
+      userId: params.userId,
+      sock,
+      connecting: true,
+      reconnectAttempts: params.forceRestart ? 0 : (existing?.reconnectAttempts ?? 0),
+      outgoingAiMessageIds: existing?.outgoingAiMessageIds ?? new Set<string>(),
+    };
+    activeSessions.set(scopeKey, entry);
+
+    // Optional 8-char phone pairing code when user prefers phone number over QR camera scan
+    if (params.pairingPhoneNumber && !state.creds.registered) {
+      const cleanPhone = sanitizePhone(params.pairingPhoneNumber, "91");
+      setTimeout(async () => {
+        try {
+          const code = await sock.requestPairingCode(cleanPhone);
+          await prisma.whatsAppWebSession.update({
+            where: { tenantId_userId: { tenantId: params.tenantId, userId: params.userId } },
+            data: { pairingCode: code, status: "qr_ready" },
+          });
+          emitWhatsAppEvent(params.tenantId, params.userId, {
+            type: "session",
             status: "qr_ready",
-            qrText: qr,
-            qrDataUrl: dataUrl,
-            lastError: null,
-          },
-        });
-        emitWhatsAppEvent(params.tenantId, params.userId, {
-          type: "session",
-          status: "qr_ready",
-          qrReady: true,
-        });
+            qrReady: true,
+          });
+        } catch (err) {
+          logEvent("warn", "WhatsApp Web pairing code request failed", {
+            scopeKey,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }, 1500);
+    }
+
+    sock.ev.on("creds.update", async () => {
+      try {
+        await saveCreds();
       } catch (err) {
-        logEvent("error", "QR encode error", {
+        logEvent("error", "WhatsApp Web creds.update save failed", {
           scopeKey,
           error: err instanceof Error ? err.message : String(err),
         });
       }
-    }
+    });
 
-    if (connection === "open") {
-      entry.connecting = false;
-      entry.reconnectAttempts = 0;
-      const prevSession = await ensureSessionRow(params.tenantId, params.userId);
-      const meJid = sock.user?.id ? normalizeBareJid(sock.user.id) : null;
-      const meLid = sock.user?.lid ? normalizeBareJid(sock.user.lid) : null;
-      const phone = meJid ? jidToPhone(meJid) : null;
-      await prisma.whatsAppWebSession.update({
-        where: { tenantId_userId: { tenantId: params.tenantId, userId: params.userId } },
-        data: {
-          status: "connected",
-          phoneJid: meJid,
-          phoneLid: meLid,
-          phoneNumber: phone,
-          displayName: sock.user?.name?.trim() || (phone ? `+${phone}` : "WhatsApp Linked"),
-          qrDataUrl: null,
-          qrText: null,
-          pairingCode: null,
-          lastError: null,
-          lastConnectedAt: new Date(),
-          lastSyncedAt: new Date(),
-        },
-      });
-      emitWhatsAppEvent(params.tenantId, params.userId, {
-        type: "session",
-        status: "connected",
-        phoneNumber: phone,
-      });
+    sock.ev.on("connection.update", async (update: Partial<ConnectionState>) => {
+      // Ignore stale events from a replaced socket
+      if (activeSessions.get(scopeKey) !== entry) return;
 
-      if (meJid) {
-        void fetchAndStoreAvatar(entry, meJid, { isSelf: true, force: true });
+      const { connection, lastDisconnect, qr } = update;
+
+      if (qr) {
+        try {
+          const dataUrl = await QRCode.toDataURL(qr, { width: 280, margin: 2 });
+          await prisma.whatsAppWebSession.update({
+            where: { tenantId_userId: { tenantId: params.tenantId, userId: params.userId } },
+            data: {
+              status: "qr_ready",
+              qrText: qr,
+              qrDataUrl: dataUrl,
+              lastError: null,
+            },
+          });
+          emitWhatsAppEvent(params.tenantId, params.userId, {
+            type: "session",
+            status: "qr_ready",
+            qrReady: true,
+          });
+        } catch (err) {
+          logEvent("error", "QR encode error", {
+            scopeKey,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
 
-      // Send one-time welcome & capabilities guide directly to owner's WhatsApp on fresh link
-      if (!prevSession.welcomeSentAt && meJid) {
-        void (async () => {
-          try {
-            const owner = await prisma.user.findUnique({
-              where: { id: params.userId },
-              select: {
-                id: true,
-                email: true,
-                name: true,
-                role: true,
-                language: true,
-                memoryEnabled: true,
-              },
-            });
-            if (!owner) return;
-            await sendWhatsAppWelcomeGuide(makeSystemAuthForOwner(owner, params.tenantId));
-          } catch (err) {
-            logEvent("warn", "Failed to auto-send WhatsApp welcome guide", {
-              scopeKey,
-              error: err instanceof Error ? err.message : String(err),
-            });
-          }
-        })();
-      }
-
-      // Pull participating groups immediately upon connect
-      void sock
-        .groupFetchAllParticipating()
-        .then(async (groups) => {
-          for (const jid of Object.keys(groups)) {
-            const g = groups[jid];
-            if (!g) continue;
-            await upsertChatRow({
-              tenantId: params.tenantId,
-              userId: params.userId,
-              jid,
-              name: g.subject,
-              participantCount: g.participants?.length,
-            });
-          }
-        })
-        .catch(() => undefined);
-    }
-
-    if (connection === "close") {
-      entry.connecting = false;
-      const statusCode = (lastDisconnect?.error as Boom | undefined)?.output?.statusCode;
-      const errorMessage =
-        lastDisconnect?.error instanceof Error
-          ? lastDisconnect.error.message
-          : "WhatsApp Web connection closed.";
-      const loggedOut = statusCode === DisconnectReason.loggedOut;
-      const replaced = statusCode === DisconnectReason.connectionReplaced;
-
-      if (loggedOut) {
-        activeSessions.delete(scopeKey);
-        await Promise.all([
-          clearWhatsAppWebAuth(params.tenantId, params.userId),
-          clearSyncedChatsAndMessages(params.tenantId, params.userId),
-        ]);
+      if (connection === "open") {
+        entry.connecting = false;
+        entry.reconnectAttempts = 0;
+        const prevSession = await ensureSessionRow(params.tenantId, params.userId);
+        const meJid = sock.user?.id ? normalizeBareJid(sock.user.id) : null;
+        const meLid = sock.user?.lid ? normalizeBareJid(sock.user.lid) : null;
+        const phone = meJid ? jidToPhone(meJid) : null;
         await prisma.whatsAppWebSession.update({
           where: { tenantId_userId: { tenantId: params.tenantId, userId: params.userId } },
           data: {
-            status: "logged_out",
-            phoneJid: null,
-            phoneLid: null,
-            phoneNumber: null,
-            displayName: null,
-            avatarUrl: null,
-            welcomeSentAt: null,
+            status: "connected",
+            phoneJid: meJid,
+            phoneLid: meLid,
+            phoneNumber: phone,
+            displayName: sock.user?.name?.trim() || (phone ? `+${phone}` : "WhatsApp Linked"),
             qrDataUrl: null,
             qrText: null,
             pairingCode: null,
-            lastError: "Device logged out from WhatsApp phone app. Reconnect & scan QR.",
+            lastError: null,
+            lastConnectedAt: new Date(),
+            lastSyncedAt: new Date(),
           },
         });
         emitWhatsAppEvent(params.tenantId, params.userId, {
           type: "session",
-          status: "logged_out",
+          status: "connected",
+          phoneNumber: phone,
         });
-        return;
+
+        if (meJid) {
+          void fetchAndStoreAvatar(entry, meJid, { isSelf: true, force: true });
+        }
+
+        // Send one-time welcome & capabilities guide directly to owner's WhatsApp on fresh link
+        if (!prevSession.welcomeSentAt && meJid) {
+          void (async () => {
+            try {
+              const owner = await prisma.user.findUnique({
+                where: { id: params.userId },
+                select: {
+                  id: true,
+                  email: true,
+                  name: true,
+                  role: true,
+                  language: true,
+                  memoryEnabled: true,
+                },
+              });
+              if (!owner) return;
+              await sendWhatsAppWelcomeGuide(makeSystemAuthForOwner(owner, params.tenantId));
+            } catch (err) {
+              logEvent("warn", "Failed to auto-send WhatsApp welcome guide", {
+                scopeKey,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
+          })();
+        }
+
+        // Pull participating groups immediately upon connect
+        void sock
+          .groupFetchAllParticipating()
+          .then(async (groups) => {
+            for (const jid of Object.keys(groups)) {
+              const g = groups[jid];
+              if (!g) continue;
+              await upsertChatRow({
+                tenantId: params.tenantId,
+                userId: params.userId,
+                jid,
+                name: g.subject,
+                participantCount: g.participants?.length,
+              });
+            }
+          })
+          .catch(() => undefined);
       }
 
-      if (replaced) {
-        activeSessions.delete(scopeKey);
-        await prisma.whatsAppWebSession.update({
-          where: { tenantId_userId: { tenantId: params.tenantId, userId: params.userId } },
-          data: {
+      if (connection === "close") {
+        entry.connecting = false;
+        const statusCode = (lastDisconnect?.error as Boom | undefined)?.output?.statusCode;
+        const errorMessage =
+          lastDisconnect?.error instanceof Error
+            ? lastDisconnect.error.message
+            : "WhatsApp Web connection closed.";
+        const loggedOut = statusCode === DisconnectReason.loggedOut || statusCode === 401;
+        const replaced = statusCode === DisconnectReason.connectionReplaced;
+        const badSession = statusCode === DisconnectReason.badSession;
+
+        if (loggedOut) {
+          activeSessions.delete(scopeKey);
+          await Promise.all([
+            clearWhatsAppWebAuth(params.tenantId, params.userId),
+            clearSyncedChatsAndMessages(params.tenantId, params.userId),
+          ]);
+          await prisma.whatsAppWebSession.update({
+            where: { tenantId_userId: { tenantId: params.tenantId, userId: params.userId } },
+            data: {
+              status: "logged_out",
+              phoneJid: null,
+              phoneLid: null,
+              phoneNumber: null,
+              displayName: null,
+              avatarUrl: null,
+              welcomeSentAt: null,
+              qrDataUrl: null,
+              qrText: null,
+              pairingCode: null,
+              lastError: "Device logged out from WhatsApp phone app. Reconnect & scan QR.",
+            },
+          });
+          emitWhatsAppEvent(params.tenantId, params.userId, {
+            type: "session",
+            status: "logged_out",
+          });
+          return;
+        }
+
+        if (replaced || badSession) {
+          activeSessions.delete(scopeKey);
+          await prisma.whatsAppWebSession.update({
+            where: { tenantId_userId: { tenantId: params.tenantId, userId: params.userId } },
+            data: {
+              status: "disconnected",
+              lastError: replaced
+                ? "WhatsApp session was opened elsewhere. Click Connect QR to resume here."
+                : "WhatsApp session expired. Please click Connect QR to re-link.",
+            },
+          });
+          emitWhatsAppEvent(params.tenantId, params.userId, {
+            type: "session",
             status: "disconnected",
-            lastError: "Session replaced by another connection.",
-          },
-        });
-        return;
-      }
+          });
+          return;
+        }
 
-      const row = await ensureSessionRow(params.tenantId, params.userId);
-      const shouldReconnect =
-        row.autoReconnect &&
-        activeSessions.get(scopeKey) === entry &&
-        entry.reconnectAttempts < 6;
+        const row = await ensureSessionRow(params.tenantId, params.userId);
+        const shouldReconnect =
+          row.autoReconnect &&
+          activeSessions.get(scopeKey) === entry &&
+          entry.reconnectAttempts < 15;
 
-      if (shouldReconnect) {
-        entry.reconnectAttempts += 1;
-        const delayMs =
-          statusCode === DisconnectReason.restartRequired
-            ? 800
-            : Math.min(15_000, 1500 * entry.reconnectAttempts);
-        await prisma.whatsAppWebSession.update({
-          where: { tenantId_userId: { tenantId: params.tenantId, userId: params.userId } },
-          data: {
-            status: "connecting",
-            lastError: `Reconnecting (${errorMessage})...`,
-          },
-        });
-        entry.reconnectTimer = setTimeout(() => {
-          void startSocketForUser({ tenantId: params.tenantId, userId: params.userId });
-        }, delayMs);
-      } else {
-        activeSessions.delete(scopeKey);
-        await prisma.whatsAppWebSession.update({
-          where: { tenantId_userId: { tenantId: params.tenantId, userId: params.userId } },
-          data: {
+        if (shouldReconnect) {
+          entry.reconnectAttempts += 1;
+          const delayMs =
+            statusCode === DisconnectReason.restartRequired
+              ? 1200
+              : Math.min(30_000, 2000 * Math.pow(1.4, Math.min(entry.reconnectAttempts - 1, 7)));
+          await prisma.whatsAppWebSession.update({
+            where: { tenantId_userId: { tenantId: params.tenantId, userId: params.userId } },
+            data: {
+              status: "reconnecting",
+              lastError:
+                entry.reconnectAttempts >= 3
+                  ? `Reconnecting WhatsApp link (${errorMessage})...`
+                  : null,
+            },
+          });
+          emitWhatsAppEvent(params.tenantId, params.userId, {
+            type: "session",
+            status: "reconnecting",
+          });
+          entry.reconnectTimer = setTimeout(() => {
+            if (activeSessions.get(scopeKey) === entry) {
+              void startSocketForUser({
+                tenantId: params.tenantId,
+                userId: params.userId,
+                forceRestart: true,
+                isAutoReconnect: true,
+              });
+            }
+          }, Math.round(delayMs));
+        } else {
+          activeSessions.delete(scopeKey);
+          await prisma.whatsAppWebSession.update({
+            where: { tenantId_userId: { tenantId: params.tenantId, userId: params.userId } },
+            data: {
+              status: "disconnected",
+              qrDataUrl: null,
+              qrText: null,
+              lastError: errorMessage,
+            },
+          });
+          emitWhatsAppEvent(params.tenantId, params.userId, {
+            type: "session",
             status: "disconnected",
-            qrDataUrl: null,
-            qrText: null,
-            lastError: errorMessage,
-          },
-        });
+          });
+        }
       }
-    }
-  });
+    });
 
   sock.ev.on("messaging-history.set", async ({ chats, contacts, messages, lidPnMappings }) => {
     const lidPhoneMap = new Map<string, string>();
@@ -1272,15 +1412,87 @@ async function startSocketForUser(params: {
         continue;
       }
 
+      let effectiveBodyText = saved.bodyText;
+      if (
+        (effectiveBodyText === "[Voice Note]" || effectiveBodyText === "[Audio]") &&
+        type === "notify"
+      ) {
+        try {
+          const owner = await getDb().user.findUnique({
+            where: { id: params.userId },
+            select: {
+              id: true,
+              email: true,
+              name: true,
+              role: true,
+              language: true,
+              memoryEnabled: true,
+            },
+          });
+          if (owner) {
+            const { transcribeWhatsAppAudioMessage } = await import("./voice");
+            const stt = await transcribeWhatsAppAudioMessage({
+              auth: makeSystemAuthForOwner(owner, params.tenantId),
+              msg,
+            });
+            if (stt.transcript) {
+              effectiveBodyText = stt.transcript;
+              await getDb().whatsAppMessage.updateMany({
+                where: {
+                  tenantId: params.tenantId,
+                  userId: params.userId,
+                  chatJid: saved.chatJid,
+                  waMessageId: saved.waMessageId,
+                },
+                data: { bodyText: `[Voice Transcript]: ${stt.transcript}` },
+              });
+            }
+          }
+        } catch {
+          // Keep placeholder text if audio decryption/STT fails
+        }
+      }
+
+      if (!saved.fromMe) {
+        try {
+          const owner = await getDb().user.findUnique({
+            where: { id: params.userId },
+            select: {
+              id: true,
+              email: true,
+              name: true,
+              role: true,
+              language: true,
+              memoryEnabled: true,
+            },
+          });
+          if (owner) {
+            const { resumeWaitingMissionsForEvent } = await import("../../missions/service");
+            void resumeWaitingMissionsForEvent(
+              makeSystemAuthForOwner(owner, params.tenantId),
+              {
+                eventType: "whatsapp_reply",
+                targetRef: saved.chatJid,
+                summary: effectiveBodyText,
+              },
+              createRequestId(),
+            ).catch(() => undefined);
+          }
+        } catch {
+          // Non-blocking mission wakeup
+        }
+      }
+
       void processInboundAiTurn({
         entry,
         chatJid: saved.chatJid,
         altChatJid: saved.altChatJid,
         waMessageId: saved.waMessageId,
+        msgKey: msg.key,
         senderJid: saved.senderJid,
         senderName: saved.senderName,
         fromMe: saved.fromMe,
-        bodyText: saved.bodyText,
+        bodyText: effectiveBodyText,
       }).catch((err) => {
         logEvent("error", "WhatsApp Web AI inbound bridge error", {
           scopeKey,
@@ -1346,20 +1558,42 @@ async function startSocketForUser(params: {
       });
     }
   });
+  })();
+
+  startingSessions.set(scopeKey, startWork);
+  try {
+    await startWork;
+  } finally {
+    if (startingSessions.get(scopeKey) === startWork) {
+      startingSessions.delete(scopeKey);
+    }
+  }
 }
 
 async function getLiveConnectedSocket(auth: AuthContext): Promise<ActiveSessionEntry> {
   const scopeKey = makeScopeKey(auth.tenantId, auth.userId);
   let entry = activeSessions.get(scopeKey);
   if (!entry && (await hasSavedWhatsAppWebAuth(auth.tenantId, auth.userId))) {
-    await startSocketForUser({ tenantId: auth.tenantId, userId: auth.userId });
+    await startSocketForUser({
+      tenantId: auth.tenantId,
+      userId: auth.userId,
+      isAutoReconnect: true,
+    });
     entry = activeSessions.get(scopeKey);
+  }
+  if (entry && !entry.sock.user && (entry.connecting || startingSessions.has(scopeKey))) {
+    const deadline = Date.now() + 6000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 250));
+      entry = activeSessions.get(scopeKey);
+      if (entry?.sock.user || !entry?.connecting) break;
+    }
   }
   if (!entry || !entry.sock.user) {
     throw new MatrixError({
       code: "VALIDATION_ERROR",
       message:
-        "WhatsApp Web is not connected. Open Integrations or WhatsApp Console and scan the QR code to link your WhatsApp.",
+        "WhatsApp Web is currently offline or reconnecting. Open WhatsApp Console and check the link status.",
     });
   }
   return entry;
@@ -1373,6 +1607,7 @@ export async function connectWhatsAppWebSession(
     tenantId: auth.tenantId,
     userId: auth.userId,
     pairingPhoneNumber: options?.pairingPhoneNumber,
+    forceRestart: true,
   });
   return getWhatsAppWebStatus(auth);
 }
@@ -1441,9 +1676,19 @@ export async function getWhatsAppWebStatus(auth: AuthContext) {
   const entry = activeSessions.get(scopeKey);
   const hasSavedAuth = await hasSavedWhatsAppWebAuth(auth.tenantId, auth.userId);
 
-  // Auto-resume saved session in-process if DB had connected state before server restart
-  if (!entry && hasSavedAuth && row.autoReconnect && row.status === "connected") {
-    void startSocketForUser({ tenantId: auth.tenantId, userId: auth.userId }).catch(() => undefined);
+  // Single-flight auto-resume saved session in-process if DB had connected/reconnecting state
+  if (
+    !entry &&
+    !startingSessions.has(scopeKey) &&
+    hasSavedAuth &&
+    row.autoReconnect &&
+    (row.status === "connected" || row.status === "reconnecting")
+  ) {
+    void startSocketForUser({
+      tenantId: auth.tenantId,
+      userId: auth.userId,
+      isAutoReconnect: true,
+    }).catch(() => undefined);
   }
 
   const [chatCount, unreadSum, messageCount] = await Promise.all([
@@ -1455,9 +1700,22 @@ export async function getWhatsAppWebStatus(auth: AuthContext) {
     prisma.whatsAppMessage.count({ where: { tenantId: auth.tenantId, userId: auth.userId } }),
   ]);
 
+  const socketActive = Boolean(entry?.sock.user);
+  const resolvedStatus = socketActive
+    ? "connected"
+    : entry?.connecting || startingSessions.has(scopeKey)
+      ? row.phoneJid && hasSavedAuth
+        ? "reconnecting"
+        : row.status
+      : row.status === "connected"
+        ? hasSavedAuth && row.autoReconnect
+          ? "reconnecting"
+          : "disconnected"
+        : row.status;
+
   return {
-    status: entry?.sock.user ? "connected" : row.status,
-    socketActive: Boolean(entry?.sock.user),
+    status: resolvedStatus,
+    socketActive,
     hasSavedAuth,
     phoneJid: row.phoneJid,
     phoneLid: row.phoneLid,
@@ -1696,7 +1954,43 @@ export async function sendWhatsAppWebText(
 ) {
   const entry = await getLiveConnectedSocket(auth);
   const targetJid = toWhatsAppJid(input.to);
-  const sent = await entry.sock.sendMessage(targetJid, { text: input.text });
+  let quotedBodyText: string | null = null;
+  let quotedArg:
+    | {
+        key: { remoteJid: string; id: string; fromMe: boolean };
+        message: { conversation: string };
+      }
+    | undefined;
+
+  if (input.quotedWaMessageId?.trim()) {
+    const quotedRow = await getDb().whatsAppMessage.findUnique({
+      where: {
+        tenantId_userId_chatJid_waMessageId: {
+          tenantId: auth.tenantId,
+          userId: auth.userId,
+          chatJid: targetJid,
+          waMessageId: input.quotedWaMessageId.trim(),
+        },
+      },
+    });
+    if (quotedRow) {
+      quotedBodyText = quotedRow.bodyText.slice(0, 260);
+      quotedArg = {
+        key: {
+          remoteJid: targetJid,
+          id: quotedRow.waMessageId,
+          fromMe: quotedRow.fromMe,
+        },
+        message: { conversation: quotedRow.bodyText },
+      };
+    }
+  }
+
+  const sent = await entry.sock.sendMessage(
+    targetJid,
+    { text: input.text },
+    quotedArg ? { quoted: quotedArg } : undefined,
+  );
   const waMessageId = sent?.key?.id || `wa_sent_${Date.now()}`;
   if (input.markAsAiReply) {
     entry.outgoingAiMessageIds.add(waMessageId);
@@ -1725,12 +2019,14 @@ export async function sendWhatsAppWebText(
       direction: "outbound",
       messageType: "text",
       bodyText: input.text,
+      quotedBodyText,
       status: "sent",
       aiHandled: Boolean(input.markAsAiReply),
       timestamp: now,
     },
     update: {
       bodyText: input.text,
+      quotedBodyText,
       status: "sent",
     },
   });

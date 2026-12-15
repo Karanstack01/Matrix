@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { Download, Layers3, Sparkles } from "lucide-react";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
+import { CustomSkillsPanel } from "@/components/CustomSkillsPanel";
 import { WorkspaceShell } from "@/components/WorkspaceShell";
 import {
   buildStructuredMarkdownDocument,
@@ -208,6 +209,8 @@ export default function OperationsSopPage() {
             )}
           </div>
         </div>
+
+        <CustomSkillsPanel />
       </div>
     </WorkspaceShell>
   );
